@@ -172,6 +172,12 @@ BANK_PROFILES: dict[str, BankProfile] = {
         type_col=None, balance_col="Balance",
         date_format="%d %b %Y", skip_rows=0
     ),
+    "firstbank": BankProfile(
+        bank_name="First Bank", date_col="Trans Date", desc_col="Transaction Details",
+        debit_col="Withdrawal(DR)", credit_col="Deposit(CR)", amount_col=None,
+        type_col=None, balance_col="Balance",
+        date_format="%d-%b-%Y", skip_rows=0
+    ),
 }
 
 

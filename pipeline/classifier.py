@@ -76,6 +76,7 @@ CLASSIFICATION_RULES: list[tuple[str, list[str]]] = [
         r"\bslack\b", r"\bnotion\b", r"\blinkedin\s+premium\b",
         r"\bantivirus\b", r"\bvpn\b", r"\bweb\s+hosting\b",
         r"\bdomain\s+renewal\b", r"\bsubscription\b",
+        r"anthropic", r"claude\s*sub", r"googleplay", r"google\s*play", r"apple\.com",
         r"\bmonthly\s+(plan|package|charge)\b",
     ]),
 
@@ -90,7 +91,9 @@ CLASSIFICATION_RULES: list[tuple[str, list[str]]] = [
         r"\bmr\s+biggs\b", r"\btantalizers\b", r"\bfunky\s+fresh\b",
         r"\bmama\s+cass\b", r"\bburger\s+king\b", r"\bhard\s+rock\s+cafe\b",
         # Delivery platforms
-        r"\bjumia\s+food\b", r"\bglovo\b(?!\s+payment)", r"\bchowdeck\b",
+        r"\bjumia\s+food\b", r"glovo", r"\bchowdeck\b",
+        # Narrations glue words ("GLOVOAPP", "Glovo__t66..."), so no \b on these
+        r"creamery", r"ebeano", r"supermarket", r"food\s*concepts", r"bistro",
         r"\bfoodcourt\b", r"\boluwole\b",
         # Generic
         r"\brestaurant\b", r"\bcafe\b", r"\bfood\b(?!\s+bank)",
@@ -107,7 +110,7 @@ CLASSIFICATION_RULES: list[tuple[str, list[str]]] = [
         r"\bdanfo\b", r"\bbrt\b", r"\bbike\b", r"\bokada\b",
         r"\bfuel\b", r"\bpetrol\b", r"\bdiesel\b", r"\bgas\s+station\b",
         r"\btotal\s*(oil|filling|energies)\b", r"\bfilling\s+station\b", r"\bconoil\b", r"\boando\s+filling\b",
-        r"\bflight\b", r"\bairline\b", r"\barik\b", r"\bair\s+peace\b",
+        r"\bflight\b", r"\bairline\b", r"\barik\b", r"\bair\s+peace\b", r"aviation",
         r"\bover(seas|flight)\b", r"\bairport\b",
         r"\bbus\s+(ticket|fare)\b", r"\btrain\b", r"\bferr(y|ies)\b",
         r"\bparking\b", r"\btoll\b",
@@ -129,7 +132,9 @@ CLASSIFICATION_RULES: list[tuple[str, list[str]]] = [
     ("transfers", [
         r"\btransfer\s+(to|from)\b", r"\btrf\s+(to|from)\b",
         r"\bnip\s+transfer\b", r"\bneft\b", r"\brtgs\b",
-        r"\bsend\s+money\b", r"\brecharge\b", r"\bairtime\b",
+        r"\bsend\s+money\b", r"\brecharge\b", r"airtime",
+        # First Bank and NIP transfer narrations: FIP:/UIP:/CIP:/IIP:, "Outward Transfer"
+        r"^(fip|uip|cip|iip|nip)[:/]", r"outward\s+transfer", r"onb\s*trf",
         r"\bopay\b", r"\bpalmpay\b", r"\bkuda\b", r"\bmoniepoint\b",
         r"\bchipper\b", r"\bcash\s+transfer\b",
     ]),

@@ -78,6 +78,52 @@ def ingest_statement(
     return df
 
 
+# ── Statement header (account, period, stated totals) ────────────────────────
+
+_META_PATTERNS = {
+    "account_name":    r"Account\s*Name\s*:?\s*([A-Z][A-Z .'\-]+?)\s*(?:Available|Pending|Account|Total|\n|$)",
+    "account_number":  r"Account\s*(?:No|Number)\.?\s*:?\s*(\d{6,})",
+    "period_start":    r"period[:\s]+(\d{1,2}[-/][A-Za-z]{3}[-/]\d{4}|\d{1,2}[-/]\d{1,2}[-/]\d{4})\s*to",
+    "period_end":      r"period[:\s]+\S+\s*to\s*(\d{1,2}[-/][A-Za-z]{3}[-/]\d{4}|\d{1,2}[-/]\d{1,2}[-/]\d{4})",
+    "total_credit":    r"Total\s*Credit\s*:?\s*([\d,]+\.\d{2})",
+    "total_debit":     r"Total\s*Debit\s*:?\s*([\d,]+\.\d{2})",
+    "opening_balance": r"Opening\s*Balance\s*:?\s*([\d,]+\.\d{2})",
+    "closing_balance": r"Closing\s*Balance\s*:?\s*([\d,]+\.\d{2})",
+}
+
+
+def extract_statement_meta(file_path: str | Path) -> dict:
+    """
+    Read the account details and the bank's own totals from a statement PDF.
+    The totals let the pipeline prove nothing was dropped or doubled: parsed
+    debits and credits must equal what the bank printed. Missing fields are None.
+    """
+    path = Path(file_path)
+    meta: dict = {k: None for k in _META_PATTERNS}
+    if path.suffix.lower() != ".pdf":
+        return meta
+    try:
+        with pdfplumber.open(path) as pdf:
+            first = pdf.pages[0].extract_text() or ""
+            last = pdf.pages[-1].extract_text() or ""
+            for p in pdf.pages[::-1]:
+                t = p.extract_text() or ""
+                if "closing balance" in t.lower():
+                    last = t
+                    break
+    except Exception as e:  # pragma: no cover - unreadable PDF handled by ingestion
+        logger.warning(f"Could not read statement header: {e}")
+        return meta
+    text = first + "\n" + last
+    for key, pat in _META_PATTERNS.items():
+        m = re.search(pat, text, re.IGNORECASE)
+        if m:
+            val = m.group(1).strip()
+            meta[key] = parse_naira(val) if key in (
+                "total_credit", "total_debit", "opening_balance", "closing_balance") else val
+    return meta
+
+
 # ── PDF Parser ────────────────────────────────────────────────────────────────
 
 KNOWN_HEADER_KEYWORDS = {
@@ -86,6 +132,7 @@ KNOWN_HEADER_KEYWORDS = {
     "debit", "credit", "withdrawal", "deposit", "withdrawals", "deposits",
     "amount", "dr", "cr", "balance", "ledger balance", "closing balance",
     "type", "transaction type", "channel",
+    "transaction details", "withdrawal(dr)", "deposit(cr)", "ref. number",
 }
 
 
@@ -102,7 +149,10 @@ def _is_header_row(row: list) -> bool:
         if c in KNOWN_HEADER_KEYWORDS
         or any(k in c for k in KNOWN_HEADER_KEYWORDS)
     )
-    return matches >= 2
+    # A transaction table always has a date column. Account summary boxes
+    # ("Pending Debit:", "Available Balance:") match two keywords but have no date.
+    has_date_col = any("date" in c and len(c) <= 20 for c in non_empty)
+    return matches >= 2 and has_date_col
 
 
 def _normalize_headers(row: list) -> list[str]:
@@ -209,9 +259,11 @@ def _parse_pdf_table(
         if all(c == "" for c in cells):
             continue
 
-        # Skip summary / sub-header rows
+        # Skip summary / sub-header rows. Only rows with no date qualify:
+        # a real purchase such as "POS TOTAL ENERGIES" contains "total" too.
         joined = " ".join(cells).lower()
-        if any(skip in joined for skip in [
+        has_date = any(_DATE_CELL_RE.search(c) for c in cells[:2])
+        if not has_date and any(skip in joined for skip in [
             "opening balance", "closing balance", "brought forward",
             "carried forward", "total", "sub total", "page total",
             "transaction count", "statement of account",
@@ -225,6 +277,10 @@ def _parse_pdf_table(
 
     return {"headers": headers, "rows": rows}
 
+
+_DATE_CELL_RE = re.compile(
+    r"^\s*(\d{1,2}[\/\-][A-Za-z]{3}[\/\-]\d{2,4}|\d{1,2}[\/\-]\d{1,2}[\/\-]\d{2,4}|\d{4}-\d{2}-\d{2})"
+)
 
 # Regex handles dates like: 01/03/2026, 01-03-2026, 2026-03-01
 PDF_LINE_RE = re.compile(
@@ -424,6 +480,20 @@ def _parse_amount_with_type(value: str) -> tuple[float, str]:
 
 # ── Standardize ───────────────────────────────────────────────────────────────
 
+HEADER_ALIASES: dict[str, str] = {
+    "transaction details": "narration",
+    "withdrawal(dr)": "debit",
+    "withdrawal (dr)": "debit",
+    "withdrawals(dr)": "debit",
+    "deposit(cr)": "credit",
+    "deposit (cr)": "credit",
+    "deposits(cr)": "credit",
+    "ref. number": "reference",
+    "ref number": "reference",
+    "reference no": "reference",
+}
+
+
 def _standardize(df: pd.DataFrame) -> pd.DataFrame:
     """
     Final standardization pass:
@@ -442,6 +512,11 @@ def _standardize(df: pd.DataFrame) -> pd.DataFrame:
     # Handle PDF table rows that came through with header-named columns
     # Try to map common header variations to standard names
     col_lower = {c.lower().strip(): c for c in df.columns}
+    # Bank-specific spellings mapped onto the generic names used below,
+    # e.g. First Bank's "Withdrawal(DR)", "Deposit(CR)", "Transaction Details".
+    for alias, generic in HEADER_ALIASES.items():
+        if alias in col_lower and generic not in col_lower:
+            col_lower[generic] = col_lower[alias]
 
     if "tx_date" not in df.columns:
         for candidate in ["date", "trans date", "transaction date", "value date", "posting date"]:
@@ -494,7 +569,12 @@ def _standardize(df: pd.DataFrame) -> pd.DataFrame:
     df["merchant"] = df["raw_desc"].apply(extract_merchant)
     df["bank"]     = df["raw_desc"].apply(detect_bank)
 
-    # Type coercions
+    # Type coercions. PDF table cells arrive as text ("123,956.00"), which
+    # pd.to_numeric turns into NaN, so text balances go through parse_naira first.
+    if "balance" in df.columns and not pd.api.types.is_numeric_dtype(df["balance"]):
+        df["balance"] = df["balance"].apply(
+            lambda v: parse_naira(v) if str(v or "").strip() not in ("", "nan", "None") else None
+        )
     df["amount"]  = pd.to_numeric(df["amount"], errors="coerce").fillna(0).abs()
     df["balance"] = pd.to_numeric(df.get("balance"), errors="coerce")
 
@@ -503,16 +583,32 @@ def _standardize(df: pd.DataFrame) -> pd.DataFrame:
     df = df[df["amount"] > 0]
     df = df[df["description"].str.len() > 0]
 
-    # Add dedup fingerprint
-    df["fingerprint"] = [
-        hashlib.sha256(
-            f"{row['tx_date']}|{row['amount']}|{str(row['raw_desc'])[:60]}".encode()
+    if "reference" not in df.columns:
+        ref_col = col_lower.get("reference")
+        df["reference"] = df[ref_col].fillna("").astype(str).str.strip() if ref_col else None
+    if "value_date" not in df.columns:
+        vd_col = col_lower.get("value date")
+        df["value_date"] = (
+            pd.to_datetime(df[vd_col], errors="coerce").dt.date if vd_col else None
+        )
+
+    # Add dedup fingerprint. The running balance is included when the statement
+    # has one: two identical same-day charges (e.g. two N10.75 transfer fees)
+    # are different lines because the balance moved, while a re-uploaded
+    # statement reproduces the same balance and is still caught.
+    def _fp(row) -> str:
+        bal = row.get("balance")
+        bal_part = "" if bal is None or pd.isna(bal) else f"{float(bal):.2f}"
+        return hashlib.sha256(
+            f"{row['tx_date']}|{row['amount']}|{str(row['raw_desc'])[:60]}|{bal_part}".encode()
         ).hexdigest()
-        for _, row in df.iterrows()
-    ]
+
+    df["fingerprint"] = [_fp(row) for _, row in df.iterrows()]
+    df["line_no"] = range(1, len(df) + 1)   # position in the statement, kept through sorting
 
     return df[["tx_date", "description", "raw_desc", "amount", "tx_type",
-               "balance", "channel", "merchant", "bank", "fingerprint"]]
+               "balance", "channel", "merchant", "bank", "fingerprint",
+               "reference", "value_date", "line_no"]]
 
 
 def _clean_description(raw: str) -> str:

@@ -147,13 +147,17 @@ def _deduplicate(df: pd.DataFrame) -> pd.DataFrame:
     if "fingerprint" in df.columns:
         df = df.drop_duplicates(subset=["fingerprint"], keep="first")
 
-    # Strategy 2: Near-duplicate (same day, same amount, similar description)
+    # Strategy 2: Near-duplicate (same day, same amount, similar description).
+    # Rows that carry a running balance are skipped: the balance already proves
+    # two same-day, same-amount lines are separate transactions.
     df["_near_key"] = (
         df["tx_date"].astype(str) + "|" +
         df["amount"].astype(str) + "|" +
         df["description"].str[:40].str.lower().str.strip()
     )
-    df = df.drop_duplicates(subset=["_near_key"], keep="first")
+    has_bal = df["balance"].notna() if "balance" in df.columns else pd.Series(False, index=df.index)
+    dup_near = df.duplicated(subset=["_near_key"], keep="first") & ~has_bal
+    df = df[~dup_near]
     df = df.drop(columns=["_near_key"])
 
     removed = before - len(df)
