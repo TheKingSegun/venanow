@@ -1,27 +1,40 @@
 """
-api/main.py — VenaNow FastAPI application.
+api/main.py — VenaNow API.
+
+The API does one job: read and scan statements, which needs Python. Reading
+and editing a person's data (transactions, budgets, settings, recategorise)
+happens in the web app directly against Supabase, under row level security
+with the person's own sign-in.
+
+The earlier dashboard, recommendations, health and chat routes took a user id
+in the URL without checking who was asking, so they are no longer mounted.
 """
-from fastapi import FastAPI
+
+import os
+
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from api.routes import statements, dashboard, recommendations, chat, health, manual_entries, jobs
 
-app = FastAPI(title="VenaNow API", version="1.0.0", docs_url="/api/docs", redoc_url="/api/redoc")
+from api.routes import jobs, statements
+from utils.logger import logger
 
-app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_credentials=False, allow_methods=["*"], allow_headers=["*"])
+app = FastAPI(title="VenaNow API", version="2.0.0", docs_url="/api/docs", redoc_url=None)
 
-app.include_router(statements.router,      prefix="/api/statements",      tags=["Statements"])
-app.include_router(dashboard.router,       prefix="/api/dashboard",       tags=["Dashboard"])
-app.include_router(recommendations.router, prefix="/api/recommendations", tags=["Recommendations"])
-app.include_router(health.router,          prefix="/api/health-score",    tags=["Health Score"])
-app.include_router(chat.router,            prefix="/api/chat",            tags=["AI Assistant"])
-app.include_router(manual_entries.router,  prefix="/api/manual",          tags=["Manual Entries"])
-app.include_router(jobs.router,            prefix="/api/jobs",            tags=["Jobs"])
+origins = [o.strip() for o in os.getenv("ALLOWED_ORIGINS", "http://localhost:5173").split(",") if o.strip()]
+app.add_middleware(CORSMiddleware, allow_origins=origins, allow_credentials=False,
+                   allow_methods=["GET", "POST"], allow_headers=["Authorization", "Content-Type"])
+
+app.include_router(statements.router, prefix="/api/statements", tags=["Statements"])
+app.include_router(jobs.router, prefix="/api/jobs", tags=["Jobs"])
+
 
 @app.get("/api/ping")
 def ping():
-    return {"status": "ok", "service": "VenaNow API v1.0"}
+    return {"status": "ok", "service": "VenaNow API v2"}
+
 
 @app.exception_handler(Exception)
-async def global_exception_handler(request, exc):
-    return JSONResponse(status_code=500, content={"error": str(exc), "detail": "An unexpected error occurred."})
+async def unexpected_error(request: Request, exc: Exception):
+    logger.exception(f"Unhandled error on {request.url.path}")
+    return JSONResponse(status_code=500, content={"detail": "Something went wrong. Please try again."})

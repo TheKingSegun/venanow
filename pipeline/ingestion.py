@@ -64,6 +64,19 @@ def ingest_statement(
     ext = file_type or path.suffix.lower().lstrip(".")
     logger.info(f"Ingesting statement: {path.name} (type={ext})")
 
+    # Scans and photos have no text layer: read them with OCR (Tesseract,
+    # then Claude vision if that fails its checks). See pipeline/ocr.py.
+    from pipeline.ocr import IMAGE_EXTENSIONS, needs_scan, scan_statement
+    if ext in IMAGE_EXTENSIONS or (ext == "pdf" and needs_scan(path)):
+        scan = scan_statement(path)
+        if scan.df.empty:
+            raise ValueError("Could not read any transactions from this scan. Try a clearer photo or the bank's PDF.")
+        df = _standardize(scan.df.copy())
+        df.attrs["scan"] = {"method": scan.method, "quality": scan.quality,
+                            "meta": scan.meta, "warnings": scan.warnings}
+        logger.info(f"Scan complete via {scan.method}: {len(df)} transactions extracted.")
+        return df
+
     if ext == "pdf":
         df = _parse_pdf(path)
     elif ext == "csv":

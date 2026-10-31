@@ -116,7 +116,9 @@ BUILTIN_RULES: list[Rule] = [
 
     # Fees and levies
     Rule("bank_fees", [r"charges?\b", r"stamp duty", r"sms alert", r"mntce", r"maintenance fee",
-                       r"^vat on", r"\blevy\b", r"commission"], tx_type="debit"),
+                       r"^vat on", r"\blevy\b", r"commission",
+                       # survives OCR misreads of "Stamp Duty Charge on N TXNS FRM ... TRANSACTION(S)"
+                       r"\btxns\s+frm\b", r"ref\d+\s+t\w*sactions?\(s\)"], tx_type="debit"),
 
     # Savings and investments
     Rule("savings", [r"fbnmm", r"money market", r"mutual fund", r"cowrywise", r"piggyvest",
@@ -125,7 +127,7 @@ BUILTIN_RULES: list[Rule] = [
                      r"arm\s*investment", r"meristem"], tx_type="debit"),
 
     # Trading and prop firms (speculation, not investment)
-    Rule("trading", [r"the5ers", r"ftmo", r"fundednext", r"funded\s*trader", r"prop\s*firm",
+    Rule("trading", [r"the[5s]ers", r"ftmo", r"fundednext", r"funded\s*trader", r"prop\s*firm",
                      r"trade\s*the\s*pool", r"myforexfunds", r"deriv", r"exness", r"hfmarkets",
                      r"hotforex", r"binance", r"bybit", r"octafx"], tx_type="debit"),
 
@@ -230,6 +232,28 @@ class HolderProfile:
         return hits, surname_hit
 
 
+def rules_from_rows(rows: list[dict]) -> list[Rule]:
+    """
+    Build rules from envelope_rules rows (the database form of personal rules).
+    Lower priority numbers run first. A pattern that is not a valid regex is
+    skipped rather than failing the whole upload.
+    """
+    rules = []
+    for r in sorted(rows or [], key=lambda x: (x.get("priority") or 100, str(x.get("created_at") or ""))):
+        if r.get("envelope") not in ENVELOPES and not str(r.get("envelope", "")).startswith("c_"):
+            continue
+        try:
+            rules.append(Rule(
+                envelope=r["envelope"], patterns=[r["pattern"]], tx_type=r.get("tx_type"),
+                min_amount=float(r["min_amount"]) if r.get("min_amount") is not None else None,
+                max_amount=float(r["max_amount"]) if r.get("max_amount") is not None else None,
+                confidence=0.99,
+            ))
+        except re.error as e:
+            logger.warning(f"Skipping invalid rule pattern {r.get('pattern')!r}: {e}")
+    return rules
+
+
 def load_user_rules(path: str | Path | None) -> list[Rule]:
     """
     Load personal rules from a JSON file:
@@ -265,6 +289,7 @@ def assign_envelope(
     category: str = "miscellaneous",
     holder: Optional[HolderProfile] = None,
     user_rules: Optional[list[Rule]] = None,
+    small_transfer_limit: float = SMALL_TRANSFER_LIMIT,
 ) -> tuple[str, str, float]:
     """Return (envelope_slug, source, confidence) for one transaction."""
     desc = desc or ""
@@ -286,7 +311,7 @@ def assign_envelope(
 
     if tx_type == "debit":
         if TRANSFER_RE.search(desc):
-            if amount < SMALL_TRANSFER_LIMIT:
+            if amount < small_transfer_limit:
                 return "transport", "amount", 0.55
             return "transfers_people", "amount", 0.55
         if CARD_RE.search(desc):
@@ -302,20 +327,24 @@ def assign_envelopes(
     df: pd.DataFrame,
     holder: Optional[HolderProfile] = None,
     user_rules: Optional[list[Rule]] = None,
+    small_transfer_limit: float = SMALL_TRANSFER_LIMIT,
+    groups: Optional[dict[str, str]] = None,
 ) -> pd.DataFrame:
     """Add envelope, envelope_group, envelope_source and envelope_confidence columns."""
     desc_col = "raw_desc" if "raw_desc" in df.columns else "description"
     out = df.apply(
         lambda r: assign_envelope(
             " ".join(str(r[desc_col]).split()), r["tx_type"], float(r["amount"]),
-            r.get("category", "miscellaneous"), holder, user_rules,
+            r.get("category", "miscellaneous"), holder, user_rules, small_transfer_limit,
         ),
         axis=1, result_type="expand",
     )
     df["envelope"] = out[0]
     df["envelope_source"] = out[1]
     df["envelope_confidence"] = out[2]
-    df["envelope_group"] = df["envelope"].map(lambda e: ENVELOPES[e][1])
+    # Custom categories (slugs starting c_) carry their group from the database
+    groups = groups or {}
+    df["envelope_group"] = df["envelope"].map(lambda e: ENVELOPES[e][1] if e in ENVELOPES else groups.get(e, "wants"))
 
     low = (df["envelope_confidence"] < 0.6).sum()
     logger.info(f"Envelopes assigned. {low} of {len(df)} lines are low confidence and worth reviewing.")

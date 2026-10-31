@@ -1,0 +1,23 @@
+# Render blueprint: New > Blueprint, point it at this repo.
+# Fill the secret values in the Render dashboard (they are not stored here).
+services:
+  - type: web
+    name: venanow-api
+    runtime: docker
+    plan: free
+    healthCheckPath: /api/ping
+    envVars:
+      - key: SUPABASE_URL
+        value: https://xnabgvspwhqksywypufo.supabase.co
+      - key: SUPABASE_SERVICE_KEY
+        sync: false          # Supabase > Project settings > API keys > secret key
+      - key: SUPABASE_JWT_SECRET
+        sync: false          # only for legacy HS256 projects; leave empty to use the project's signing keys
+      - key: ANTHROPIC_API_KEY
+        sync: false          # optional: enables the Claude vision fallback for hard scans
+      - key: ANTHROPIC_MODEL
+        value: claude-sonnet-5-5
+      - key: ALLOWED_ORIGINS
+        value: https://venanow.netlify.app,http://localhost:5173
+      - key: MAX_UPLOAD_SIZE_MB
+        value: "15"

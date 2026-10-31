@@ -55,6 +55,9 @@ def run_pipeline(
     user_id: Optional[str] = None,
     holder: Optional[HolderProfile] = None,
     user_rules_path: Optional[str | Path] = None,
+    user_rules: Optional[list] = None,
+    small_transfer_limit: Optional[float] = None,
+    envelope_groups: Optional[dict] = None,
 ) -> PipelineResult:
     """
     Run the full VenaNow pipeline on a bank statement file.
@@ -90,6 +93,9 @@ def run_pipeline(
 
     if raw_df.empty:
         raise RuntimeError("No transactions found in the uploaded file.")
+    scan_info = raw_df.attrs.get("scan")
+    if scan_info:
+        warnings.extend(scan_info.get("warnings", []))
 
     # ── Stage 2: Clean ────────────────────────────────────────────────────────
     logger.info("[Stage 2/4] Cleaning")
@@ -113,11 +119,16 @@ def run_pipeline(
     recurring_summary = get_recurring_summary(final_df)
 
     # ── Stage 5: Budget envelopes ─────────────────────────────────────────────
-    meta = extract_statement_meta(path)
+    meta = scan_info["meta"] if scan_info else extract_statement_meta(path)
+    meta = {**meta, "scan_method": scan_info["method"] if scan_info else "text",
+            "scan_quality": scan_info["quality"] if scan_info else None}
     if holder is None and meta.get("account_name"):
         name = meta["account_name"]
         holder = HolderProfile(full_name=name, surname=name.split()[0])
-    final_df = assign_envelopes(final_df, holder, load_user_rules(user_rules_path))
+    rules = list(user_rules or []) + load_user_rules(user_rules_path)
+    final_df = assign_envelopes(final_df, holder, rules,
+                                small_transfer_limit if small_transfer_limit is not None else 10_000,
+                                envelope_groups)
 
     # ── Reconciliation against the bank's own totals ──────────────────────────
     parsed_dr = round(float(final_df.loc[final_df["tx_type"] == "debit", "amount"].sum()), 2)
