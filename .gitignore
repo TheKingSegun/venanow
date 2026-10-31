@@ -3,3 +3,6 @@ config/envelopes.local.json
 __pycache__/
 .pytest_cache/
 .env
+
+# Web app config (written by web/build.sh on Netlify)
+web/config.js

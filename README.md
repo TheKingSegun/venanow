@@ -4,7 +4,7 @@
 
 Many people in Lagos earn into one account and spend through three: a salary account at GTBank, OPay for daily POS, Kuda for transfers. No single app sees all of them. The statements do, but every bank exports a different layout, PDF tables break across pages, and a line like `POS - BARCELOS LEKKI PHASE 1` means nothing to a budgeting tool built around card merchant codes from another country.
 
-VenaNow reads the statement itself. Upload a PDF, CSV or Excel export and it returns categorised transactions sorted into budget envelopes, a check against the bank's own printed totals, recurring payments, a 0 to 100 financial health score and a 30 day cash flow forecast.
+VenaNow reads the statement itself. Upload a PDF, CSV or Excel export, or take a photo of a printed statement, and it returns categorised transactions sorted into budget envelopes and a check against the bank's own printed totals. The web app then shows spending month by month against a plan you set, flags what needs attention, and lets you change any line's category once or for every similar line from then on.
 
 ![VenaNow pipeline output on a sample GTBank statement](docs/screenshots/pipeline-output.png)
 
@@ -15,7 +15,8 @@ VenaNow reads the statement itself. Upload a PDF, CSV or Excel export and it ret
 ## How it works
 
 ```
-statement (PDF / CSV / Excel)
+statement (PDF / CSV / Excel / scan / photo)
+  -> scanning    Tesseract on scanned pages and photos, a cleaned-image retry, then Claude vision if both fail
   -> ingestion   bank-specific column mapping into one standard table
   -> cleaning    noise rows removed, amounts normalised, duplicates dropped
   -> classifier  rules first, ML only when it is confident
@@ -25,7 +26,21 @@ statement (PDF / CSV / Excel)
   -> analytics   health score, cash flow forecast, recommendations
 ```
 
-A live budget dashboard reads the results straight from the database: spending against each envelope, gaps ranked by naira, goals, a review queue for uncertain lines and a reconciliation table per statement.
+The web app (`web/`) reads the results straight from Supabase under row level security with the person's own sign-in:
+
+- **Overview**: the month in one sentence, a spending trend line per month (total against plan, needs, wants and debt, or up to five chosen categories), flags, where the money went against each target, and goals.
+- **Review**: lines the pipeline was unsure about. Keep the suggestion, or change it.
+- **Change category**: for any line, choose "Just this one" or "All similar lines, now and in future". The second saves a rule, re-tags matching past lines (except ones set by hand) and is applied first to every later statement.
+- **Budgets**: a monthly target per category. A change applies from the chosen month on; earlier months keep their old target.
+- **Settings**: take-home pay, pay day, balance floor, currency, rent (amount, how often, paid from the account or from savings, next due date), name as printed on statements, the small-transfer threshold, the bonus split, custom categories, saved rules and goals.
+
+![Overview: the month in one sentence and spending per month against plan](docs/screenshots/web-overview.png)
+
+![Changing a category for one line or for every similar line](docs/screenshots/web-recategorise.png)
+
+*Synthetic data.*
+
+Flags cover spending over plan or over regular pay, categories over target or with no target, month-on-month spikes, the balance falling below the floor, the rent pot falling behind the due date, lines needing review and statements that do not add up.
 
 ## The hard parts
 
@@ -75,16 +90,18 @@ Stated plainly, so nobody has to guess what is finished:
 
 | Area | Status |
 |---|---|
-| Statement upload, background processing, job status, history, manual entries | Working |
+| Web app: sign-in, upload and photo, review, recategorise, trend lines, flags, budgets, settings | Working against the database; tested with a mocked backend, not yet deployed |
+| Scanned PDFs and photos | Tesseract reads clean scans; a synthetic photo of a real statement reconciled 118 of 118 lines. Harsh photos need the Claude fallback, which needs `ANTHROPIC_API_KEY` |
+| Statement upload, background processing, job status | Working; the job store is in memory, so run one API instance |
 | First Bank PDFs and CSVs, budget envelopes, reconciliation against stated totals | Working, tested on two months of real statements |
 | Live budget dashboard over the database | Working; reads Supabase directly, not through the API |
 | Health score, forecaster, recommender engines | Built and tested, not yet wired to the database |
-| `/dashboard`, `/recommendations`, `/health-score` endpoints | Return placeholder responses until that wiring is done |
+| Old `/dashboard`, `/recommendations`, `/health-score` endpoints | Unmounted: they took a user id without checking who was asking |
 | Cash flow forecaster | Gives wrong results on the sample: it projects a positive month-end balance of about ₦935k while expenses exceed income and the balance is already negative. Needs fixing before it is shown to users |
 | ML classifier | Built, but no trained model ships, so classification runs on rules alone |
 | Coverage | About 1 in 4 sample transactions still land in miscellaneous (51 of 211 on GTBank, 6 of 24 on OPay). On real First Bank statements the broad categories leave 44% of debits as miscellaneous, almost all of it bank charges, which have no broad category; the envelope stage files every one of them, and only 46 of 236 lines (19%) need review, mostly unnamed transfers. |
 | Data | Sample statements are synthetic (`sample_data/generate_sample.py`, seed 42). Not yet validated on real statements at volume. |
-| Before production | Amounts are floats inside pandas and should move to exact decimals. CORS allows every origin. The global error handler returns raw exception text to the client. All three need closing before real users. |
+| Before production | Amounts are floats inside pandas and should move to exact decimals. Transaction fingerprints are unique across all users, so a joint account uploaded by two people would only be stored once. Supabase's free tier pauses after a week without use. |
 
 ---
 
@@ -96,6 +113,7 @@ cp .env.example .env
 docker-compose up -d db
 uvicorn api.main:app --reload --port 8000
 python -m pytest tests -q
+node --test tests/web/calc.test.mjs
 ```
 
 Run the pipeline on a sample statement without the API:
@@ -110,6 +128,12 @@ The upload endpoint requires a Supabase login token (the user ID comes from the 
 
 ![VenaNow API endpoints](docs/screenshots/api-docs.png)
 
+## Deploy
+
+**API (Render).** `render.yaml` is a blueprint: Docker with Tesseract installed, a health check on `/api/ping`. Set `SUPABASE_SERVICE_KEY`, `SUPABASE_JWT_SECRET` (or leave it unset to verify tokens with the project's JWKS), `ALLOWED_ORIGINS` to the web app's address, and optionally `ANTHROPIC_API_KEY` for the photo fallback. The free plan sleeps when idle, so the first upload after a quiet spell takes about a minute.
+
+**Web app (Netlify).** Link the repository with base directory `web`. `web/build.sh` writes `config.js` from `VENANOW_SUPABASE_URL`, `VENANOW_SUPABASE_KEY` (the publishable key; the script refuses a secret key) and `VENANOW_API_URL`. In Supabase, add the site address under Authentication, URL configuration, so confirmation and reset links come back to it. For local work, copy `web/config.example.js` to `web/config.js` and serve the folder with any static server.
+
 ## Load statements into the database
 
 Apply the migrations in `models/migrations/` in order, then:
@@ -123,6 +147,8 @@ This prints SQL to review or paste into the Supabase SQL editor; add `--execute`
 
 ## Security notes
 
+The browser only ever holds the publishable key and the person's own sign-in token; every read and write goes through row level security, and recategorising runs as database functions with the caller's rights. The API holds the service key, verifies the Supabase token on every request, filters every query by the caller's own id, and only reads statements. Uploaded files are deleted once read.
+
 Migration 002 fixes row level security: the original policies compared `auth.uid()` with `user_id`, but `user_id` points at `public.users.id`, so no signed-in user could ever see their own rows. Migration 004 closes a worse gap: two original views ran with the owner's rights and bypassed row level security, so anyone with the public API key could read every user's figures through them. Both views now obey the caller's access and no personal table is readable before sign-in.
 
 ## Project layout
@@ -133,13 +159,15 @@ pipeline/envelopes.py  budget envelopes: catalogue, rules, holder detection
 scripts/     load_statements: pipeline to database
 config/      envelopes.example.json (personal rules template)
 analytics/   health_score, forecaster, recommender
-api/         FastAPI app, routes, Supabase auth
-models/      PostgreSQL schema and migrations (002 envelopes, 003 old policy cleanup, 004 security)
+pipeline/ocr.py        scanned PDFs and photos: Tesseract, image clean-up, Claude vision fallback
+api/         FastAPI: statement upload and job status, Supabase token checks, database writes
+web/         the web app: plain HTML, CSS and JavaScript, no build step (calc.js holds the money logic)
+models/      PostgreSQL schema and migrations (002 envelopes, 003 old policy cleanup, 004 security, 005 settings and recategorise)
 utils/       naira parsing, bank profiles, logging
-tests/       ingestion and classifier tests
+tests/       pipeline, OCR and API tests (pytest); tests/web for the app's money logic (node --test)
 sample_data/ synthetic GTBank, OPay and First Bank statements, plus the generator
 ```
 
 ## Stack
 
-Python, pandas, pdfplumber, scikit-learn, FastAPI, PostgreSQL on Supabase, Docker.
+Python, pandas, pdfplumber, Tesseract, OpenCV, FastAPI, PostgreSQL on Supabase with row level security, plain JavaScript, Docker, Render, Netlify.
