@@ -1,0 +1,5 @@
+# Personal envelope rules hold names of people; keep them out of git
+config/envelopes.local.json
+__pycache__/
+.pytest_cache/
+.env

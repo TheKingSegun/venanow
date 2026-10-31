@@ -1,0 +1,7 @@
+[
+  {"envelope": "loan_repayment", "patterns": ["korapay"], "tx_type": "debit"},
+  {"envelope": "giving", "patterns": ["name of a charity or person you give to"], "tx_type": "debit"},
+  {"envelope": "pass_through", "patterns": ["name of a friend you borrowed from and repaid"]},
+  {"envelope": "groceries", "patterns": ["your local market or shop"], "tx_type": "debit"},
+  {"envelope": "one_offs", "patterns": ["a merchant you use once in a while"], "tx_type": "debit", "min_amount": 10000}
+]

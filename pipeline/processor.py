@@ -20,7 +20,8 @@ import time
 
 import pandas as pd
 
-from pipeline.ingestion  import ingest_statement
+from pipeline.ingestion  import ingest_statement, extract_statement_meta
+from pipeline.envelopes  import assign_envelopes, HolderProfile, load_user_rules
 from pipeline.cleaner    import clean_transactions, validate_dataframe
 from pipeline.classifier import classify_dataframe
 from pipeline.recurring  import detect_recurring, get_recurring_summary
@@ -42,6 +43,8 @@ class PipelineResult:
     processing_time_s:  float
     warnings:           list[str] = field(default_factory=list)
     errors:             list[str] = field(default_factory=list)
+    statement_meta:     dict = field(default_factory=dict)     # account, period, bank's stated totals
+    reconciliation:     dict = field(default_factory=dict)     # parsed vs stated totals
 
 
 # ── Entry Point ───────────────────────────────────────────────────────────────
@@ -50,6 +53,8 @@ def run_pipeline(
     file_path: str | Path,
     file_type: Optional[str] = None,
     user_id: Optional[str] = None,
+    holder: Optional[HolderProfile] = None,
+    user_rules_path: Optional[str | Path] = None,
 ) -> PipelineResult:
     """
     Run the full VenaNow pipeline on a bank statement file.
@@ -58,6 +63,9 @@ def run_pipeline(
         file_path : Path to the uploaded statement.
         file_type : 'pdf', 'csv', or 'excel'. Auto-detected if None.
         user_id   : For logging context.
+        holder    : Account holder, for own-account and family transfers.
+                    Read from the statement header when not given.
+        user_rules_path : Optional JSON of personal envelope rules.
 
     Returns:
         PipelineResult with all processed data.
@@ -104,6 +112,29 @@ def run_pipeline(
     final_df = detect_recurring(classified_df)
     recurring_summary = get_recurring_summary(final_df)
 
+    # ── Stage 5: Budget envelopes ─────────────────────────────────────────────
+    meta = extract_statement_meta(path)
+    if holder is None and meta.get("account_name"):
+        name = meta["account_name"]
+        holder = HolderProfile(full_name=name, surname=name.split()[0])
+    final_df = assign_envelopes(final_df, holder, load_user_rules(user_rules_path))
+
+    # ── Reconciliation against the bank's own totals ──────────────────────────
+    parsed_dr = round(float(final_df.loc[final_df["tx_type"] == "debit", "amount"].sum()), 2)
+    parsed_cr = round(float(final_df.loc[final_df["tx_type"] == "credit", "amount"].sum()), 2)
+    recon = {"parsed_debit": parsed_dr, "parsed_credit": parsed_cr,
+             "stated_debit": meta.get("total_debit"), "stated_credit": meta.get("total_credit")}
+    if recon["stated_debit"] is not None and recon["stated_credit"] is not None:
+        recon["matches"] = (abs(parsed_dr - recon["stated_debit"]) < 0.01
+                            and abs(parsed_cr - recon["stated_credit"]) < 0.01)
+        if not recon["matches"]:
+            warnings.append(
+                f"Totals do not match the statement: debits {parsed_dr:,.2f} vs "
+                f"{recon['stated_debit']:,.2f}, credits {parsed_cr:,.2f} vs {recon['stated_credit']:,.2f}."
+            )
+    else:
+        recon["matches"] = None
+
     # ── Metadata ──────────────────────────────────────────────────────────────
     dates = pd.to_datetime(final_df["tx_date"])
     period_start = str(dates.min().date()) if not dates.empty else None
@@ -133,6 +164,8 @@ def run_pipeline(
         processing_time_s=round(elapsed, 3),
         warnings=warnings,
         errors=errors,
+        statement_meta=meta,
+        reconciliation=recon,
     )
 
 
@@ -179,5 +212,7 @@ def result_to_dict(result: PipelineResult) -> dict:
         "recurring_summary":    result.recurring_summary,
         "validation_report":    result.validation_report,
         "warnings":             result.warnings,
+        "statement_meta":       result.statement_meta,
+        "reconciliation":       result.reconciliation,
         "transactions": df.to_dict(orient="records"),
     }
