@@ -296,7 +296,7 @@ dialog[open] { animation: rise 160ms ease-out; }
 .choice { display: grid; grid-template-columns: 20px 1fr; gap: 10px; padding: 12px; border: 1px solid var(--rule); border-radius: var(--radius-s); cursor: pointer; }
 .choice + .choice { margin-top: 8px; }
 .choice:has(input:checked) { border-color: var(--ink); background: color-mix(in srgb, var(--ink) 6%, var(--surface)); }
-.choice input { margin: 3px 0 0; align-self: start; width: 16px; height: 16px; accent-color: var(--ink); }
+.choice input[type="radio"] { margin: 3px 0 0; align-self: start; width: 16px; height: 16px; accent-color: var(--ink); }
 .choice b { display: block; font-weight: 600; }
 .choice span { display: block; font-size: 0.875rem; color: var(--text-2); }
 .match-box { margin-top: 10px; display: flex; flex-direction: column; gap: 6px; }

@@ -206,16 +206,33 @@ export function fmtDate(d) {
   return x.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
 }
 
-const NOISE = /\b(TRF|TRANSFER|TRANSFERS?|NIP|FROM|FRM|TO|POS|WEB|PURCHASE|PAYMENT|PAY|REF|NGN|LAGOS|LAG|LA|NG|NGA|VIA|FIP|UIP|CIP|IIP|TXN|TXNS|MOB|MOBILE|USSD|APP|FT|THE|AND|FOR|OF|BANK|CARD|DEBIT|CREDIT|ATM|WDL|ONLINE|OUTWARD|INWARD|CHARGES?|FEE|LTD|LIMITED|PLC)\b/gi;
+const NOISE = /\b(TRF|TRANSFER|TRANSFERS?|NIP|FROM|FRM|TO|POS|WEB|PURCHASE|PAYMENT|PAY|REF|NGN|LAGOS|LAG|LA|NG|NGA|VIA|FIP|UIP|CIP|IIP|TXN|TXNS|MOB|MOBILE|USSD|APP|FT|THE|AND|FOR|OF|BANK|CARD|DEBIT|CREDIT|ATM|WDL|ONLINE|OUTWARD|INWARD|CHARGES?|FEE|LTD|LIMITED|PLC|KUDA|OPAY|PALMPAY|MONIEPOINT|GTB|GTBANK|ZENITH|ACCESS|UBA|FBN|FIRSTBANK|WEMA|STERLING|FCMB|FIDELITY|STANBIC|ECOBANK|POLARIS|KEYSTONE|UNION|HERITAGE|PROVIDUS|CARBON|PAGA)\b/gi;
 
-/** Text to match "similar" lines: the merchant if known, else the most name-like words of the narration. */
+/**
+ * Text to match "similar" lines: the merchant if the narration contains it, else the longest run of
+ * name-like words (up to three) that appears exactly as written in the narration, so the rule matches.
+ */
 export function guessMatch(t) {
-  if (t.merchant && String(t.merchant).trim().length >= 3) return String(t.merchant).trim();
   const raw = String(t.raw_description || t.description || "");
-  const words = raw.replace(/[0-9]{2,}/g, " ").replace(/[^A-Za-z&' ]+/g, " ").replace(NOISE, " ")
-    .split(/\s+/).filter((w) => w.length >= 2);
-  const pick = words.slice(0, 3).join(" ");
-  return pick.length >= 3 ? pick : raw.trim().slice(0, 24);
+  const low = raw.toLowerCase();
+  const m = String(t.merchant || "").trim();
+  if (m.length >= 3 && low.includes(m.toLowerCase())) return m;
+  const tokens = raw.split(/[^A-Za-z&']+/).filter(Boolean);
+  let best = "";
+  for (let i = 0; i < tokens.length; i++) {
+    if (NOISE.test(tokens[i]) || tokens[i].length < 2) { NOISE.lastIndex = 0; continue; }
+    NOISE.lastIndex = 0;
+    for (let n = Math.min(3, tokens.length - i); n >= 1; n--) {
+      const words = tokens.slice(i, i + n);
+      if (words.some((w) => { const hit = NOISE.test(w); NOISE.lastIndex = 0; return hit; })) continue;
+      const phrase = words.join(" ");
+      if (phrase.length >= 3 && low.includes(phrase.toLowerCase())) { if (phrase.length > best.length) best = phrase; break; }
+    }
+    if (best) break;
+  }
+  if (best) return best;
+  if (m.length >= 3) return m;
+  return raw.trim().slice(0, 24);
 }
 
 /** Lines a "similar" rule would change: same direction, narration contains the text, not set by hand. */

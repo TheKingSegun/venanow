@@ -87,8 +87,12 @@ test("a quiet month says so", () => {
 });
 
 test("match text prefers the merchant, else name-like words", () => {
-  assert.equal(guessMatch({ merchant: "Shoprite" }), "Shoprite");
-  assert.equal(guessMatch({ raw_description: "NIP TRF FRM 000123456 CHIDI OKAFOR TO ADEYEMI" }), "CHIDI OKAFOR ADEYEMI");
+  assert.equal(guessMatch({ merchant: "Shoprite", raw_description: "POS SHOPRITE LEKKI" }), "Shoprite");
+  assert.equal(guessMatch({ raw_description: "NIP TRF FRM 000123456 CHIDI OKAFOR TO ADEYEMI" }), "CHIDI OKAFOR");
+  // the guess must appear in the narration as written, and bank names are not names
+  assert.equal(guessMatch({ raw_description: "NIP TRF TO CHIDI OKAFOR/KUDA/553321" }), "CHIDI OKAFOR");
+  assert.equal(guessMatch({ raw_description: "WEB PURCHASE GLOVOAPP LAGOS NG", merchant: "Glovo" }), "Glovo");
+  assert.equal(guessMatch({ raw_description: "POS PURCHASE BODYLINE GYM IKOYI", merchant: "Bodyline Fitness" }), "BODYLINE GYM IKOYI");
   assert.equal(guessMatch({ raw_description: "POS PURCHASE GLOVO LAGOS NG 4421" }), "GLOVO");
 });
 

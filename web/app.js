@@ -631,7 +631,7 @@ function budgets(main) {
             const rent = e.slug === "rent";
             const status = !t ? (a ? `<span class="muted">No target</span>` : "") : a > t ? `<span class="over">▲ ${f(a - t)} over</span>` : `<span class="under">${f(t - a)} left</span>`;
             return `<tr><td>${esc(e.name)}${rent ? `<span class="sub">From your rent settings${skip.includes("rent") ? ", paid from savings" : ""}</span>` : ""}</td>
-              <td class="num">${rent ? f(t) : `<input type="number" inputmode="numeric" min="0" step="500" name="b_${e.slug}" value="${t || ""}" placeholder="0" style="max-width:150px;text-align:right" aria-label="Monthly target for ${esc(e.name)}">`}</td>
+              <td class="num">${rent ? f(t) : `<input type="number" inputmode="numeric" min="0" step="any" name="b_${e.slug}" value="${t || ""}" placeholder="0" style="max-width:150px;text-align:right" aria-label="Monthly target for ${esc(e.name)}">`}</td>
               <td class="num">${a ? f(a) : ""}</td><td class="num muted">${av ? f(av) : ""}</td><td>${rent && skip.includes("rent") ? "" : status}</td></tr>`;
           }).join("")}</tbody></table></div></section>`;
     }).join("")}
@@ -764,9 +764,9 @@ function settings(main, r) {
       <section class="section" id="pay"><h2>Pay and safety</h2>
         <p class="lead">Your usual take-home separates salary from bonuses, and the floor is the lowest your spending account should go.</p>
         <div class="form-grid">
-          <label class="field">Monthly take-home pay<input type="number" min="0" step="1000" name="base_salary" value="${st.base_salary ?? ""}" required></label>
+          <label class="field">Monthly take-home pay<input type="number" min="0" step="any" name="base_salary" value="${st.base_salary ?? ""}" required></label>
           <label class="field">Pay day<input type="number" min="1" max="31" name="pay_day" value="${st.pay_day ?? ""}"><span class="hint">Day of the month salary arrives.</span></label>
-          <label class="field">Balance floor<input type="number" min="0" step="1000" name="balance_floor" value="${st.balance_floor ?? 0}"></label>
+          <label class="field">Balance floor<input type="number" min="0" step="any" name="balance_floor" value="${st.balance_floor ?? 0}"></label>
           <label class="field">Currency<select name="currency">${["NGN", "GHS", "KES", "ZAR", "USD", "GBP", "EUR"].map((c) => `<option ${c === cur() ? "selected" : ""}>${c}</option>`).join("")}</select></label>
         </div>
       </section>
@@ -774,7 +774,7 @@ function settings(main, r) {
       <section class="section" id="rent"><h2>Rent</h2>
         <p class="lead">Rent in Lagos is often paid a year at a time. VenaNow turns it into a monthly amount to set aside and keeps the rent target in step.</p>
         <div class="form-grid">
-          <label class="field">Rent amount<input type="number" min="0" step="1000" name="rent_amount" value="${st.rent_amount ?? ""}"></label>
+          <label class="field">Rent amount<input type="number" min="0" step="any" name="rent_amount" value="${st.rent_amount ?? ""}"></label>
           <label class="field">Paid<select name="rent_frequency">${[["none", "No rent"], ["monthly", "Monthly"], ["quarterly", "Every 3 months"], ["biannual", "Every 6 months"], ["yearly", "Yearly"]].map(([v, l]) => `<option value="${v}" ${v === (st.rent_frequency || "none") ? "selected" : ""}>${l}</option>`).join("")}</select></label>
           <label class="field">Paid from<select name="rent_paid_from"><option value="account" ${st.rent_paid_from !== "savings" ? "selected" : ""}>This spending account</option><option value="savings" ${st.rent_paid_from === "savings" ? "selected" : ""}>Savings</option></select>
             <span class="hint">From savings: rent is left out of monthly spending and tracked through your rent pot goal.</span></label>
@@ -788,7 +788,7 @@ function settings(main, r) {
         <div class="form-grid">
           <label class="field">Name on your statements<input type="text" name="holder_name" value="${esc(st.holder_name ?? "")}" placeholder="As printed, e.g. ADEBAYO TOLULOPE GRACE" autocomplete="off"></label>
           <label class="field">Family surname<input type="text" name="surname" value="${esc(st.surname ?? "")}" autocomplete="off"></label>
-          <label class="field">Small transfer limit<input type="number" min="0" step="500" name="small_transfer_limit" value="${st.small_transfer_limit ?? 10000}">
+          <label class="field">Small transfer limit<input type="number" min="0" step="any" name="small_transfer_limit" value="${st.small_transfer_limit ?? 10000}">
             <span class="hint">Unnamed transfers below this count as transport and vendors; larger ones as transfers to people.</span></label>
         </div>
       </section>
@@ -828,14 +828,14 @@ function settings(main, r) {
       <p class="lead">Track a rent pot, an emergency fund or anything you are saving towards. Update the amount saved as it grows.</p>
       ${S.goals.length ? `<ul class="list">${S.goals.map((g) => `<li style="flex-wrap:wrap">
           <span style="flex:1 1 220px"><strong>${esc(g.name)}</strong><span class="muted small"> ${f(g.target_amount)}${g.target_date ? ` by ${fmtDate(g.target_date)}` : ""}${g.goal_type === "rent_pot" ? ", rent pot" : ""}</span></span>
-          <label class="field" style="flex-direction:row;align-items:center;gap:8px">Saved<input type="number" min="0" step="1000" value="${g.current_amount ?? 0}" data-goalamt="${g.id}" style="max-width:150px"></label>
+          <label class="field" style="flex-direction:row;align-items:center;gap:8px">Saved<input type="number" min="0" step="any" value="${g.current_amount ?? 0}" data-goalamt="${g.id}" style="max-width:150px"></label>
           <button class="btn ghost small" data-goalsave="${g.id}">Update</button>
           <button class="btn danger small" data-goaldel="${g.id}">Remove</button></li>`).join("")}</ul>` : ""}
       <form id="newgoal" class="form-grid" style="margin-top:12px;align-items:end">
         <label class="field">Name<input type="text" name="name" maxlength="80" required placeholder="Rent 2027"></label>
         <label class="field">Type<select name="goal_type"><option value="rent_pot">Rent pot</option><option value="emergency_fund">Emergency fund</option><option value="house">House</option><option value="other" selected>Other</option></select></label>
-        <label class="field">Target<input type="number" min="1" step="1000" name="target_amount" required></label>
-        <label class="field">Saved so far<input type="number" min="0" step="1000" name="current_amount" value="0"></label>
+        <label class="field">Target<input type="number" min="1" step="any" name="target_amount" required></label>
+        <label class="field">Saved so far<input type="number" min="0" step="any" name="current_amount" value="0"></label>
         <label class="field">Target date<input type="date" name="target_date"></label>
         <div><button class="btn ghost" type="submit">Add goal</button></div>
       </form>
@@ -890,13 +890,24 @@ function settings(main, r) {
     toast(`Added ${fd.get("name")}.`);
     render();
   });
-  $$("[data-rename]").forEach((b) => b.addEventListener("click", async () => {
-    const e = S.env[b.dataset.rename];
-    const name = prompt("New name", e.name);
-    if (!name || !name.trim() || name.trim() === e.name) return;
-    const { error } = await sb.from("envelopes").update({ name: name.trim().slice(0, 100) }).eq("slug", e.slug);
-    if (error) { toast(errText(error)); return; }
-    await loadEnvelopes(); toast("Renamed."); render();
+  // Rename in place: the row becomes a small form (no browser prompt, which embedded pages block)
+  $$("[data-rename]").forEach((b) => b.addEventListener("click", () => {
+    const e = S.env[b.dataset.rename], li = b.closest("li");
+    li.innerHTML = `<form class="form-actions" style="margin:0;flex:1">
+      <label class="sr-only" for="rn-${e.slug}">New name for ${esc(e.name)}</label>
+      <input id="rn-${e.slug}" type="text" maxlength="100" value="${esc(e.name)}" style="flex:1 1 200px">
+      <button class="btn small" type="submit">Save name</button><button class="btn ghost small" type="button" data-cancel>Cancel</button></form>`;
+    const input = li.querySelector("input");
+    input.focus(); input.select();
+    li.querySelector("[data-cancel]").addEventListener("click", () => render());
+    li.querySelector("form").addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      const name = input.value.trim();
+      if (!name || name === e.name) { render(); return; }
+      const { error } = await sb.from("envelopes").update({ name: name.slice(0, 100) }).eq("slug", e.slug);
+      if (error) { toast(errText(error)); return; }
+      await loadEnvelopes(); toast(`Renamed to ${name}.`); render();
+    });
   }));
   $$("[data-delrule]").forEach((b) => b.addEventListener("click", async () => {
     const { error } = await sb.from("envelope_rules").delete().eq("id", b.dataset.delrule);
