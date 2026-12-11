@@ -40,6 +40,14 @@ The web app (`web/`) reads the results straight from Supabase under row level se
 
 *Synthetic data.*
 
+**Investments** track savings and money market plans, Nigerian shares, dollar assets (Risevest, Bamboo, US shares) and T-bills, bonds and deposits:
+
+- Value and gain or loss per holding against what you put in. Shares use the latest NGX price; dollar assets use today's USD/NGN rate, so a dollar gain can still be a naira loss when the naira strengthens. T-bills and savings accrue interest between the values you enter.
+- Money sent to a holding is found in your bank statements by its narration (for example COWRYWISE), so contributions do not need typing in. Balances can also be read from a screenshot of the investment app; you confirm each number before it is saved.
+- Net worth by month (cash at month end plus investments), then a projection 1, 3 or 5 years out. It uses the middle month of your last six for how much you keep after spending, the share of that you invest, and a return per asset type. It takes yearly rent out of savings on its due date, shows a likely range (saving 20% less or more, returns 4 points lower or higher), and can show figures in today's money after inflation. Every assumption can be changed.
+
+Default assumptions: 364-day T-bill 17.75% (9 Dec 2026 auction), inflation 14.06% (October 2026, CBN), money market 16%, NGX shares 15%, dollar assets 7% in dollars plus an 8% yearly fall in the naira.
+
 Flags cover spending over plan or over regular pay, categories over target or with no target, month-on-month spikes, the balance falling below the floor, the rent pot falling behind the due date, lines needing review and statements that do not add up.
 
 ## The hard parts
@@ -113,7 +121,7 @@ cp .env.example .env
 docker-compose up -d db
 uvicorn api.main:app --reload --port 8000
 python -m pytest tests -q
-node --test tests/web/calc.test.mjs
+node --test tests/web/*.mjs
 ```
 
 Run the pipeline on a sample statement without the API:
@@ -131,6 +139,8 @@ The upload endpoint requires a Supabase login token (the user ID comes from the 
 ## Deploy
 
 **API (Render).** `render.yaml` is a blueprint: Docker with Tesseract installed, a health check on `/api/ping`. Set `SUPABASE_SERVICE_KEY`, `SUPABASE_JWT_SECRET` (or leave it unset to verify tokens with the project's JWKS), `ALLOWED_ORIGINS` to the web app's address, and optionally `ANTHROPIC_API_KEY` for the photo fallback. The free plan sleeps when idle, so the first upload after a quiet spell takes about a minute.
+
+**Live prices.** The dollar rate comes from open.er-api.com with no key. NGX share prices need a market data provider: set `NGX_PRICE_URL` (with `{symbol}` in it) and `NGX_PRICE_KEY` on the API; until then shares are valued at cost. Reading investment screenshots needs `ANTHROPIC_API_KEY`.
 
 **Web app (Netlify).** Link the repository with base directory `web`. `web/build.sh` writes `config.js` from `VENANOW_SUPABASE_URL`, `VENANOW_SUPABASE_KEY` (the publishable key; the script refuses a secret key) and `VENANOW_API_URL`. In Supabase, add the site address under Authentication, URL configuration, so confirmation and reset links come back to it. For local work, copy `web/config.example.js` to `web/config.js` and serve the folder with any static server.
 
@@ -161,8 +171,8 @@ config/      envelopes.example.json (personal rules template)
 analytics/   health_score, forecaster, recommender
 pipeline/ocr.py        scanned PDFs and photos: Tesseract, image clean-up, Claude vision fallback
 api/         FastAPI: statement upload and job status, Supabase token checks, database writes
-web/         the web app: plain HTML, CSS and JavaScript, no build step (calc.js holds the money logic)
-models/      PostgreSQL schema and migrations (002 envelopes, 003 old policy cleanup, 004 security, 005 settings and recategorise)
+web/         the web app: plain HTML, CSS and JavaScript, no build step (calc.js and invest.js hold the money logic)
+models/      PostgreSQL schema and migrations (002 envelopes, 003 old policy cleanup, 004 security, 005 settings and recategorise, 006 investments)
 utils/       naira parsing, bank profiles, logging
 tests/       pipeline, OCR and API tests (pytest); tests/web for the app's money logic (node --test)
 sample_data/ synthetic GTBank, OPay and First Bank statements, plus the generator

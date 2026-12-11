@@ -16,7 +16,7 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from api.routes import jobs, statements
+from api.routes import investments, jobs, statements
 from utils.logger import logger
 
 app = FastAPI(title="VenaNow API", version="2.0.0", docs_url="/api/docs", redoc_url=None)
@@ -27,6 +27,7 @@ app.add_middleware(CORSMiddleware, allow_origins=origins, allow_credentials=Fals
 
 app.include_router(statements.router, prefix="/api/statements", tags=["Statements"])
 app.include_router(jobs.router, prefix="/api/jobs", tags=["Jobs"])
+app.include_router(investments.router, prefix="/api", tags=["Investments"])
 
 
 @app.get("/api/ping")

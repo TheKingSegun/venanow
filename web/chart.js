@@ -44,7 +44,9 @@ export function lineChart(host, opts) {
   const labelled = series.length <= 4;
   const pad = { l: 58, r: labelled ? 92 : 16, t: 12, b: 30 };
   const iw = W - pad.l - pad.r, ih = H - pad.t - pad.b;
-  const max = niceMax(Math.max(0, ...series.flatMap((s) => s.values)));
+  const ok = (v) => v != null && Number.isFinite(v);
+  const all = series.flatMap((s) => s.values).concat(opts.band ? opts.band.hi : []).filter(ok);
+  const max = niceMax(Math.max(0, ...all));
   const x = (i) => pad.l + (n === 1 ? iw / 2 : (i * iw) / (n - 1));
   const y = (v) => pad.t + ih - (v / max) * ih;
 
@@ -63,23 +65,44 @@ export function lineChart(host, opts) {
   // x labels, thinned to fit
   const every = Math.max(1, Math.ceil(n / Math.floor(iw / 56)));
   labels.forEach((lab, i) => {
-    if (i % every && i !== n - 1) return;
+    if (i !== n - 1 && (i % every || (n - 1 - i < every && n - 1 - i > 0))) return;
     const t = el("text", { x: x(i), y: H - 8, "text-anchor": n === 1 ? "middle" : i === 0 ? "start" : i === n - 1 ? "end" : "middle", "font-size": 12, style: "fill:var(--muted)" });
     t.textContent = lab;
     svg.append(t);
   });
 
-  // lines and markers
+  // a shaded range (projection low to high) under the lines
+  if (opts.band) {
+    const idx = opts.band.lo.map((v, i) => i).filter((i) => ok(opts.band.lo[i]) && ok(opts.band.hi[i]));
+    if (idx.length > 1) {
+      const top = idx.map((i) => `${x(i).toFixed(1)},${y(opts.band.hi[i]).toFixed(1)}`);
+      const bot = idx.slice().reverse().map((i) => `${x(i).toFixed(1)},${y(opts.band.lo[i]).toFixed(1)}`);
+      svg.append(el("polygon", { points: top.concat(bot).join(" "), style: `fill:${opts.band.color};opacity:.16` }));
+    }
+  }
+  // where the past ends and the projection begins
+  if (opts.split != null && opts.split > 0 && opts.split < n) {
+    const sx = x(opts.split);
+    svg.append(el("line", { x1: sx, x2: sx, y1: pad.t, y2: pad.t + ih, style: "stroke:var(--axis)", "stroke-dasharray": "2 4", "stroke-width": 1 }));
+    const t = el("text", { x: sx + 6, y: pad.t + 12, "font-size": 12, style: "fill:var(--muted)" });
+    t.textContent = opts.splitLabel || "Projection";
+    svg.append(t);
+  }
+
+  // lines and markers; a missing value breaks the line
+  const dense = n <= 18;
   for (const s of series) {
-    const d = s.values.map((v, i) => `${i ? "L" : "M"}${x(i).toFixed(1)},${y(v).toFixed(1)}`).join("");
-    svg.append(el("path", { d, fill: "none", "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round",
+    let d = "", pen = false;
+    s.values.forEach((v, i) => { if (!ok(v)) { pen = false; return; } d += `${pen ? "L" : "M"}${x(i).toFixed(1)},${y(v).toFixed(1)}`; pen = true; });
+    svg.append(el("path", { d, fill: "none", "stroke-width": s.width || 2, "stroke-linejoin": "round", "stroke-linecap": "round",
       style: `stroke:${s.color}`, ...(s.dashed ? { "stroke-dasharray": "6 5" } : {}) }));
-    if (!s.dashed) s.values.forEach((v, i) => svg.append(el("circle", { cx: x(i), cy: y(v), r: 4, "stroke-width": 2, style: `fill:${s.color};stroke:var(--surface)` })));
+    if (!s.dashed && dense) s.values.forEach((v, i) => ok(v) && svg.append(el("circle", { cx: x(i), cy: y(v), r: 4, "stroke-width": 2, style: `fill:${s.color};stroke:var(--surface)` })));
   }
 
   // direct labels at the right end, pushed apart so they never overlap
   if (labelled && n) {
-    const ends = series.map((s) => ({ s, yy: y(s.values[n - 1]) })).sort((a, b) => a.yy - b.yy);
+    const lastOf = (s) => { for (let i = n - 1; i >= 0; i--) if (ok(s.values[i])) return i; return -1; };
+    const ends = series.map((s) => ({ s, i: lastOf(s) })).filter((e) => e.i === n - 1).map((e) => ({ ...e, yy: y(e.s.values[n - 1]) })).sort((a, b) => a.yy - b.yy);
     for (let i = 1; i < ends.length; i++) if (ends[i].yy - ends[i - 1].yy < 15) ends[i].yy = ends[i - 1].yy + 15;
     for (const e of ends) {
       const t = el("text", { x: x(n - 1) + 10, y: e.yy + 4, "font-size": 12, style: "fill:var(--text-2)" });
@@ -107,6 +130,7 @@ export function lineChart(host, opts) {
     tip.replaceChildren();
     const h = document.createElement("b"); h.className = "t"; h.textContent = longLabels[idx]; tip.append(h);
     for (const s of series) {
+      if (!ok(s.values[idx])) continue;
       const row = document.createElement("div"); row.className = "row";
       const left = document.createElement("span");
       const k = document.createElement("i"); k.className = "key" + (s.dashed ? " dash" : ""); k.style.color = s.color;
@@ -115,6 +139,12 @@ export function lineChart(host, opts) {
       row.append(val, left);
       row.style.flexDirection = "row-reverse";
       tip.append(row);
+    }
+    if (opts.band && ok(opts.band.lo[idx]) && ok(opts.band.hi[idx])) {
+      const row = document.createElement("div"); row.className = "row";
+      const left = document.createElement("span"); left.textContent = opts.band.name || "Range";
+      const val = document.createElement("strong"); val.textContent = `${fmtAxis(opts.band.lo[idx])} to ${fmtAxis(opts.band.hi[idx])}`;
+      row.append(val, left); row.style.flexDirection = "row-reverse"; tip.append(row);
     }
     tip.classList.remove("hidden");
     const sr = svg.getBoundingClientRect(), hr = host.getBoundingClientRect();
@@ -156,7 +186,7 @@ export function chartTable(host, { longLabels, series, fmt }) {
   longLabels.forEach((lab, i) => {
     const r = body.insertRow();
     r.insertCell().textContent = lab;
-    for (const s of series) { const c = r.insertCell(); c.className = "num"; c.textContent = fmt(s.values[i]); }
+    for (const s of series) { const c = r.insertCell(); c.className = "num"; c.textContent = s.values[i] == null ? "" : fmt(s.values[i]); }
   });
   wrap.append(t);
   host.replaceChildren(wrap);

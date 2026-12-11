@@ -147,3 +147,24 @@ def save_statement(user_id: str, file_name: str, file_ext: str, size_kb: int, re
         inserted += len(got)
     logger.info(f"Stored upload {upload['id']}: {inserted} new of {len(rows)} lines.")
     return {"upload_id": upload["id"], "inserted": inserted, "duplicates": len(rows) - inserted}
+
+
+# ── Investments ───────────────────────────────────────────────────────────────
+
+def user_holdings(user_id: str) -> list[dict]:
+    return _get("holdings", {"select": "id,name,kind,currency,symbol", "user_id": f"eq.{user_id}"})
+
+
+def save_quotes(rows: list[dict]) -> int:
+    """Upsert share prices (symbol, quote_date, price, currency, source)."""
+    if not rows:
+        return 0
+    _post("price_quotes", rows, prefer="resolution=merge-duplicates,return=minimal", params={"on_conflict": "symbol,quote_date"})
+    return len(rows)
+
+
+def save_fx(rows: list[dict]) -> int:
+    if not rows:
+        return 0
+    _post("fx_rates", rows, prefer="resolution=merge-duplicates,return=minimal", params={"on_conflict": "pair,rate_date"})
+    return len(rows)

@@ -6,6 +6,10 @@ import {
   trend, flags, needsReview, guessMatch, similarLines, unescapeRule, monthlyRent, fmtDate, planSkip,
 } from "./calc.js";
 import { lineChart, chartTable } from "./chart.js";
+import {
+  KINDS, DEFAULT_ASSUMPTIONS, holdingAt, portfolioAt, statementContributions, netWorthSeries, savingPattern,
+  blendedReturn, project, rentOutflows, fxAt, addMonths,
+} from "./invest.js";
 
 const cfg = window.VENANOW_CONFIG || {};
 const app = document.getElementById("app");
@@ -23,6 +27,8 @@ const S = {
   session: null, profile: null, settings: {}, env: {}, envList: [], tx: [], budgets: [], goals: [],
   uploads: [], rules: [], accounts: [], months: [], month: null,
   trendMode: "plan", trendPicks: [], showTable: false, txLimit: 100,
+  holdings: [], entries: [], quotes: [], fx: [], investError: null,
+  horizon: 36, realMoney: false, showNwTable: false, assume: { saving: null },
 };
 const cur = () => S.settings.currency || S.profile?.currency || "NGN";
 const f = (v) => money(v, cur());
@@ -108,12 +114,28 @@ async function loadAccounts() {
   S.accounts = data;
 }
 
+async function loadInvest() {
+  try {
+    const [h, e, q, x] = await Promise.all([
+      sb.from("holdings").select("*").order("created_at"),
+      sb.from("holding_entries").select("*").order("entry_date"),
+      sb.from("price_quotes").select("symbol,quote_date,price,currency").order("quote_date"),
+      sb.from("fx_rates").select("pair,rate_date,rate").eq("pair", "USD/NGN").order("rate_date"),
+    ]);
+    for (const r of [h, e, q, x]) if (r.error) throw r.error;
+    S.holdings = h.data; S.entries = e.data; S.quotes = q.data; S.fx = x.data; S.investError = null;
+  } catch (err) {
+    S.investError = /relation|does not exist|schema cache/i.test(err.message || "") ? "" : errText(err);
+    if (S.investError === "") S.investError = "Apply it, then reload.";
+  }
+}
+
 async function loadAll() {
   const { data: profile, error } = await sb.from("users").select("id,email,full_name,currency").eq("auth_id", S.session.user.id).maybeSingle();
   if (error) throw error;
   S.profile = profile;
   if (!profile) return;
-  await Promise.all([loadEnvelopes(), loadBudgets(), loadRules(), loadSettings(), loadGoals(), loadUploads(), loadAccounts(), loadTx()]);
+  await Promise.all([loadEnvelopes(), loadBudgets(), loadRules(), loadSettings(), loadGoals(), loadUploads(), loadAccounts(), loadTx(), loadInvest()]);
 }
 
 // ── Auth ───────────────────────────────────────────────────────────────────
@@ -185,14 +207,29 @@ function renderAuth(mode = "in", note = "") {
 }
 
 // ── Shell and routing ──────────────────────────────────────────────────────
+// [key, label, icon, where it shows: s = sidebar, b = bottom bar]
 const VIEWS = [
-  ["overview", "Overview", "Overview"],
-  ["review", "Review", "Review"],
-  ["transactions", "Transactions", "Lines"],
-  ["budgets", "Budgets", "Budgets"],
-  ["upload", "Add statement", "Add"],
-  ["settings", "Settings", "Settings"],
+  ["overview", "Home", "home", "sb"],
+  ["transactions", "Transactions", "list", "sb"],
+  ["upload", "Add statement", "plus", "sb"],
+  ["invest", "Investments", "trend", "sb"],
+  ["review", "Review", "check", "s"],
+  ["budgets", "Budgets", "target", "s"],
+  ["settings", "Settings", "gear", "s"],
+  ["more", "More", "dots", "b"],
 ];
+const ICONS = {
+  home: '<path d="M4 11l8-7 8 7v9a1 1 0 0 1-1 1h-5v-6h-4v6H5a1 1 0 0 1-1-1z"/>',
+  list: '<path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  trend: '<path d="M3 17l6-6 4 4 8-8M15 7h6v6"/>',
+  check: '<path d="M9 11l3 3 8-8M20 12v7a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h11"/>',
+  target: '<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="4"/><circle cx="12" cy="12" r=".5"/>',
+  gear: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 0 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 0 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 0 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 0 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>',
+  dots: '<circle cx="5" cy="12" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="19" cy="12" r="1.2"/>',
+  up: '<path d="M7 14l5-5 5 5"/>', down: '<path d="M7 10l5 5 5-5"/>',
+};
+const icon = (k, cls = "ic") => `<svg class="${cls}" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${ICONS[k]}</svg>`;
 
 function route() {
   const h = location.hash.replace(/^#\/?/, "");
@@ -201,38 +238,44 @@ function route() {
   return { name: VIEWS.some((v) => v[0] === name) ? name : "overview", params: new URLSearchParams(qs), anchor };
 }
 
+function toggleTheme() {
+  const dark = document.documentElement.dataset.theme
+    ? document.documentElement.dataset.theme === "dark"
+    : matchMedia("(prefers-color-scheme: dark)").matches;
+  document.documentElement.dataset.theme = dark ? "light" : "dark";
+  try { localStorage.setItem("vn-theme", document.documentElement.dataset.theme); } catch { /* storage off */ }
+  render();
+}
+
 function renderShell() {
   app.innerHTML = `
   <div class="shell">
     <nav class="side" aria-label="Main">
-      <a class="brand" href="#/overview"><b>VenaNow</b></a>
+      <a class="brand" href="#/overview">${logo()}<b>VenaNow</b></a>
       <div class="nav" id="nav"></div>
       <div class="side-foot">
-        <span class="muted">${esc(S.profile?.email || "")}</span>
+        <span class="muted small">${esc(S.profile?.email || "")}</span>
         <button type="button" id="theme">Switch light or dark</button>
         <button type="button" id="signout">Sign out</button>
       </div>
     </nav>
     <main class="main" id="main" tabindex="-1"></main>
+    <nav class="tabbar" id="tabbar" aria-label="Main"></nav>
   </div>`;
   $("#signout").addEventListener("click", () => sb.auth.signOut());
-  $("#theme").addEventListener("click", () => {
-    const dark = document.documentElement.dataset.theme
-      ? document.documentElement.dataset.theme === "dark"
-      : matchMedia("(prefers-color-scheme: dark)").matches;
-    document.documentElement.dataset.theme = dark ? "light" : "dark";
-    try { localStorage.setItem("vn-theme", document.documentElement.dataset.theme); } catch { /* storage off */ }
-    render();
-  });
+  $("#theme").addEventListener("click", toggleTheme);
 }
+const logo = () => `<svg class="logo" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="8" fill="currentColor"/><path d="M8 9l8 15 8-15" fill="none" stroke="var(--logo-ink)" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 
 function renderNav(active) {
   const pending = S.tx.filter(needsReview).length;
-  $("#nav").innerHTML = VIEWS.map(([k, long, shortName]) => `
-    <a href="#/${k}" ${k === active ? 'aria-current="page"' : ""}>
-      <span><span class="label-long">${long}</span><span class="mobile-only">${shortName}</span></span>
-      ${k === "review" && pending ? `<span class="count" aria-label="${pending} to review">${pending}</span>` : ""}
-    </a>`).join("");
+  const badge = (k) => (k === "review" || k === "more") && pending ? `<span class="count" aria-label="${pending} to review">${pending}</span>` : "";
+  const cur = (k) => k === active || (k === "more" && ["review", "budgets", "settings", "more"].includes(active)) ? 'aria-current="page"' : "";
+  $("#nav").innerHTML = VIEWS.filter((v) => v[3].includes("s")).map(([k, label, ic]) =>
+    `<a href="#/${k}" ${cur(k)}>${icon(ic)}<span>${label}</span>${badge(k)}</a>`).join("");
+  $("#tabbar").innerHTML = VIEWS.filter((v) => v[3].includes("b")).map(([k, label, ic]) =>
+    k === "upload" ? `<a href="#/upload" class="tab-add" ${cur(k)} aria-label="Add statement">${icon("plus")}</a>`
+                   : `<a href="#/${k}" ${cur(k)}>${icon(ic)}<span>${k === "overview" ? "Home" : k === "transactions" ? "Lines" : k === "invest" ? "Invest" : label}</span>${badge(k)}</a>`).join("");
 }
 
 function monthSelect(id = "month-pick") {
@@ -267,76 +310,127 @@ function render() {
   const r = route();
   renderNav(r.name);
   const main = $("#main");
-  ({ overview, review, transactions, budgets, upload, settings })[r.name](main, r);
+  main.dataset.view = r.name;
+  ({ overview, review, transactions, budgets, upload, settings, invest, more })[r.name](main, r);
 }
 
-// ── Overview ───────────────────────────────────────────────────────────────
+// A change against the month before, as a small chip: ▲ or ▼ plus words, never colour alone.
+function delta(now, before, { goodWhenUp = true, label = "vs last month" } = {}) {
+  if (before == null || !Number.isFinite(before)) return "";
+  const d = now - before;
+  if (Math.abs(d) < 1) return `<span class="delta flat">Same as last month</span>`;
+  const good = (d > 0) === goodWhenUp;
+  return `<span class="delta ${good ? "good" : "bad"}">${icon(d > 0 ? "up" : "down", "di")}${fs(Math.abs(d))}<span class="vs">&nbsp;${label}</span></span>`;
+}
+
+// ── Investments state helpers ──────────────────────────────────────────────
+const market = () => ({ quotes: S.quotes, fx: S.fx });
+const allEntries = () => S.entries.concat(S.holdings.flatMap((h) => statementContributions(h, S.tx)
+  .filter((c) => !S.entries.some((e) => e.transaction_id && e.transaction_id === c.transaction_id))));
+const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
+const nwMonths = () => {
+  const firsts = S.months.length ? S.months : [today().slice(0, 7)];
+  const out = [...firsts];
+  let m = out[out.length - 1];
+  while (m < today().slice(0, 7)) { m = addMonths(m, 1); out.push(m); }
+  return out;
+};
+function netWorth() {
+  const months = nwMonths();
+  const entries = allEntries();
+  const series = netWorthSeries(months, S.tx, S.holdings, entries, market());
+  // the current month uses today's prices rather than month end
+  const nowP = portfolioAt(S.holdings, entries, today(), market());
+  const last = series[series.length - 1];
+  last.invest = nowP.value; last.invested = nowP.invested; last.total = last.cash + nowP.value;
+  return { months, series, now: nowP, entries };
+}
+
+// ── Home ───────────────────────────────────────────────────────────────────
 function overview(main) {
   if (!S.months.length) {
-    main.innerHTML = `<div class="topbar"><h1>Overview</h1></div>
-      <div class="empty"><h2>Add your first statement</h2>
-      <p>Upload a PDF, CSV or Excel statement from your bank, or take a photo of a printed one.</p>
-      <a class="btn" href="#/upload">Add a statement</a></div>`;
+    main.innerHTML = `<section class="band"><div class="band-top"><h1>Welcome to VenaNow</h1></div>
+      <p class="band-lead">Add a bank statement and VenaNow sorts every line, shows where the money went and flags what needs attention.</p>
+      <p style="margin-top:20px"><a class="btn on-band" href="#/upload">Add your first statement</a></p></section>`;
     return;
   }
   const skip = planSkip(S.settings);
   const m = monthTotals(S.tx, S.env, S.budgets, S.month, skip);
-  const diff = m.plan - m.spent;
-  const head = m.plan > 0
-    ? `You spent <span class="amt">${f(m.spent)}</span> in ${monthLabel(S.month).split(" ")[0]}, <span class="amt">${f(Math.abs(diff))}</span> ${diff >= 0 ? "less" : "more"} than you planned.`
-    : `You spent <span class="amt">${f(m.spent)}</span> in ${monthLabel(S.month)}.`;
   const prevM = S.months[S.months.indexOf(S.month) - 1];
   const prev = prevM ? monthTotals(S.tx, S.env, S.budgets, prevM, skip) : null;
-  const bits = [];
-  if (prev) {
-    const d = m.spent - prev.spent;
-    bits.push(`That is <strong>${f(Math.abs(d))} ${d >= 0 ? "more" : "less"}</strong> than ${monthLabel(prevM, "short")}.`);
-  }
-  if (m.income) bits.push(`Money in: <strong>${f(m.income)}</strong>${m.salary && m.salary !== m.income ? `, of which salary ${f(m.salary)}` : ""}.`);
-  if (m.saved) bits.push(`Moved to savings: <strong>${f(m.saved)}</strong>.`);
-  if (m.claimable) bits.push(`Claimable from work: <strong>${f(m.claimable)}</strong>.`);
-  if (skip.includes("rent")) bits.push(`Rent is paid from savings, so it is not counted here.`);
-
+  const nw = netWorth();
+  const nwIdx = nw.months.indexOf(S.month);
+  const nwNow = nw.series[nwIdx], nwPrev = nw.series[nwIdx - 1];
   const fl = flags({ tx: S.tx, env: S.env, budgets: S.budgets, settings: S.settings, goals: S.goals,
     uploads: S.uploads, month: S.month, months: S.months, cur: cur() });
+  const pending = S.tx.filter(needsReview).length;
+  const diff = m.plan - m.spent;
+  const pct = m.plan > 0 ? Math.min(100, (m.spent / m.plan) * 100) : 0;
+  const savedRate = m.income > 0 ? Math.round((m.saved / m.income) * 100) : null;
 
   main.innerHTML = `
-    <div class="topbar"><h1 class="sr-only">Overview</h1>${monthSelect()}<a class="btn ghost" href="#/upload">Add a statement</a></div>
-    ${!S.settings.onboarded ? `<div class="job" style="margin:0 0 20px"><strong>Set your pay and rent</strong>
-      <p class="small" style="margin-top:4px">Your take-home pay, rent and name as printed on statements make the plan and the categories accurate. <a href="#/settings">Open settings</a>.</p></div>` : ""}
-    <section class="hero">
-      <p class="headline">${head}</p>
-      <p class="subline">${bits.join(" ")}</p>
+    <section class="band">
+      <div class="band-top">
+        <h1 class="sr-only">Home</h1>
+        ${monthSelect()}
+        <a class="btn on-band ghost hide-m" href="#/upload">${icon("plus")}Add statement</a>
+      </div>
+      ${!S.settings.onboarded ? `<p class="band-note">Set your pay, rent and name as printed on statements so the plan and categories are right. <a href="#/settings">Open settings</a></p>` : ""}
+      <div class="stats">
+        <div class="stat stat-main">
+          <p class="stat-label">Spent in ${monthLabel(S.month).split(" ")[0]}</p>
+          <p class="stat-num">${f(m.spent)}</p>
+          ${m.plan > 0 ? `<div class="plan-meter" role="img" aria-label="${Math.round((m.spent / m.plan) * 100)}% of the ${f(m.plan)} plan">
+              <span style="width:${pct}%" class="${diff < 0 ? "over" : ""}"></span></div>
+            <p class="stat-sub">${diff >= 0 ? `${f(diff)} left of ${fs(m.plan)} plan` : `<b>${icon("up", "di")}${f(-diff)} over</b> the ${fs(m.plan)} plan`}</p>`
+          : `<p class="stat-sub"><a href="#/budgets">Set a monthly plan</a></p>`}
+        </div>
+        <div class="stat">
+          <p class="stat-label">Money in</p><p class="stat-num">${fs(m.income)}</p>
+          ${delta(m.income, prev?.income)}
+        </div>
+        <div class="stat">
+          <p class="stat-label">Saved and invested</p><p class="stat-num">${fs(m.saved)}</p>
+          ${savedRate != null ? `<span class="delta flat">${savedRate}% of money in</span>` : ""}
+        </div>
+        <a class="stat stat-link" href="#/invest">
+          <p class="stat-label">Net worth${S.month !== today().slice(0, 7) ? `, end of ${monthLabel(S.month, "short")}` : ""}</p><p class="stat-num">${fs(nwNow?.total || 0)}</p>
+          ${delta(nwNow?.total || 0, nwPrev?.total)}
+        </a>
+      </div>
+      <div class="band-chart">
+        <div class="panel-head">
+          <h2 id="trend-h">Spending per month</h2>
+          <div class="seg" role="group" aria-label="Show">
+            <button type="button" data-tm="plan" aria-pressed="${S.trendMode === "plan"}">Total and plan</button>
+            <button type="button" data-tm="groups" aria-pressed="${S.trendMode === "groups"}">By group</button>
+            <button type="button" data-tm="env" aria-pressed="${S.trendMode === "env"}">Categories</button>
+          </div>
+        </div>
+        <div id="trend-chips"></div>
+        <div id="trend"></div>
+        <p class="small chart-foot"><span>Needs, wants and debt. Savings and your own transfers are left out.</span>
+          <button type="button" class="linkish" id="trend-table">${S.showTable ? "Hide the table" : "Show as a table"}</button></p>
+        <div id="trend-tbl" ${S.showTable ? "" : "hidden"}></div>
+      </div>
     </section>
 
-    <section class="panel" aria-labelledby="trend-h">
-      <div class="panel-head">
-        <div><h2 id="trend-h">Spending per month</h2><p>Money out on needs, wants and debt. Savings and transfers between your own accounts are left out.</p></div>
-        <div class="seg" role="group" aria-label="Show">
-          <button type="button" data-tm="plan" aria-pressed="${S.trendMode === "plan"}">Total and plan</button>
-          <button type="button" data-tm="groups" aria-pressed="${S.trendMode === "groups"}">Needs, wants, debt</button>
-          <button type="button" data-tm="env" aria-pressed="${S.trendMode === "env"}">Categories</button>
-        </div>
-      </div>
-      <div id="trend-chips"></div>
-      <div id="trend"></div>
-      <p class="small" style="margin-top:10px"><button type="button" class="linkish" id="trend-table">${S.showTable ? "Hide the table" : "Show as a table"}</button></p>
-      <div id="trend-tbl" ${S.showTable ? "" : "hidden"}></div>
-    </section>
+    ${pending ? `<a class="review-strip" href="#/review">${icon("check")}<span><b>${pending} line${pending === 1 ? "" : "s"} to check.</b> Confirm or change their category; your answers teach VenaNow.</span><span class="go">Review</span></a>` : ""}
 
     <div class="grid-2">
       <section class="panel" aria-labelledby="flags-h">
-        <div class="panel-head"><div><h2 id="flags-h">Flags for ${monthLabel(S.month)}</h2><p>What needs your attention, most serious first.</p></div></div>
-        <ul class="flags">${fl.map((x) => `
-          <li class="flag ${x.level}">
-            <span class="ic" aria-hidden="true">${x.level === "good" ? "✓" : "!"}</span>
+        <div class="panel-head"><h2 id="flags-h">Flags</h2><span class="muted small">${fl.filter((x) => x.level !== "good").length} for ${monthLabel(S.month, "short")}</span></div>
+        <ul class="flags" id="flag-list">${fl.map((x, i) => `
+          <li class="flag ${x.level}" ${i >= 4 ? "hidden" : ""}>
+            <span class="fi" aria-hidden="true">${x.level === "good" ? "✓" : "!"}</span>
             <div><h3><span class="sr-only">${x.level === "bad" ? "Problem: " : x.level === "warn" ? "Check: " : "Good: "}</span>${esc(x.title)}</h3>
               <p>${esc(x.body)}</p>${x.action ? `<p class="act"><a href="${x.action.href}">${esc(x.action.label)}</a></p>` : ""}</div>
           </li>`).join("") || `<li class="muted">No spending recorded for this month.</li>`}
         </ul>
+        ${fl.length > 4 ? `<button type="button" class="btn ghost small" id="more-flags">Show ${fl.length - 4} more</button>` : ""}
       </section>
       <section class="panel" aria-labelledby="where-h">
-        <div class="panel-head"><div><h2 id="where-h">Where it went</h2><p>Each bar is the month's spending. The dark tick is the target.</p></div></div>
+        <div class="panel-head"><h2 id="where-h">Where it went</h2><span class="muted small">Tick marks the target</span></div>
         ${whereItWent(m, skip)}
       </section>
     </div>
@@ -345,6 +439,7 @@ function overview(main) {
   bindMonth();
   $$("[data-tm]").forEach((b) => b.addEventListener("click", () => { S.trendMode = b.dataset.tm; render(); }));
   $("#trend-table").addEventListener("click", () => { S.showTable = !S.showTable; render(); });
+  $("#more-flags")?.addEventListener("click", (e) => { $$("#flag-list [hidden]").forEach((li) => li.hidden = false); e.target.remove(); });
   drawTrend();
 }
 
@@ -353,24 +448,24 @@ function whereItWent(m, skip) {
     .sort((x, y) => y.a - x.a);
   if (!rows.length) return `<p class="muted">No spending this month.</p>`;
   const max = Math.max(...rows.map((r) => Math.max(r.a, r.t)));
-  return `<ul class="bars">${rows.slice(0, 12).map((r) => {
+  return `<ul class="bars">${rows.slice(0, 10).map((r) => {
     const over = r.t > 0 && r.a > r.t;
     return `<li class="bar-row">
       <a class="name" href="#/transactions?month=${S.month}&env=${r.slug}">${esc(S.env[r.slug]?.name || r.slug)}</a>
-      <span class="bar-track" title="${esc(S.env[r.slug]?.name)}: ${f(r.a)}${r.t ? ` of ${f(r.t)}` : ""}">
-        <span class="bar-fill" style="width:${(r.a / max) * 100}%"></span>
+      <span class="val">${f(r.a)}${over ? ` <span class="over">${icon("up", "di")}${fs(r.a - r.t)}</span>` : ""}</span>
+      <span class="bar-track" title="${esc(S.env[r.slug]?.name)}: ${f(r.a)}${r.t ? ` of ${f(r.t)}` : ", no target"}">
+        <span class="bar-fill ${over ? "is-over" : ""}" style="width:${(r.a / max) * 100}%"></span>
         ${r.t ? `<span class="bar-target" style="left:calc(${(r.t / max) * 100}% - 1px)"></span>` : ""}
       </span>
-      <span class="val">${f(r.a)}${over ? `<br><span class="over small">▲ ${fs(r.a - r.t)} over</span>` : r.t ? `<br><span class="muted small">of ${fs(r.t)}</span>` : `<br><span class="muted small">no target</span>`}</span>
     </li>`;
-  }).join("")}</ul>${rows.length > 12 ? `<p class="small muted" style="margin-top:12px">${rows.length - 12} smaller ${rows.length - 12 === 1 ? "category" : "categories"} not shown. <a href="#/transactions?month=${S.month}">See all lines</a>.</p>` : ""}`;
+  }).join("")}</ul>${rows.length > 10 ? `<p class="small muted" style="margin-top:14px">${rows.length - 10} smaller ${rows.length - 10 === 1 ? "category" : "categories"}. <a href="#/transactions?month=${S.month}">See all lines</a></p>` : ""}`;
 }
 
 function goalsBlock() {
   const open = S.goals.filter((g) => !g.is_completed);
   if (!open.length) return "";
   return `<section class="panel" style="margin-top:20px" aria-labelledby="goals-h">
-    <div class="panel-head"><div><h2 id="goals-h">Goals</h2></div><a class="small" href="#/settings#goals">Edit goals</a></div>
+    <div class="panel-head"><h2 id="goals-h">Goals</h2><a class="small" href="#/settings#goals">Edit goals</a></div>
     <div class="meters">${open.map((g) => {
       const pct = g.target_amount > 0 ? Math.min(100, (g.current_amount / g.target_amount) * 100) : 0;
       return `<div class="meter"><h3><span>${esc(g.name)}</span><span class="muted">${Math.round(pct)}%</span></h3>
@@ -391,30 +486,29 @@ function drawTrend() {
   chips.innerHTML = "";
 
   if (S.trendMode === "plan") {
-    series = [{ name: "Spent", color: "var(--s1)", values: tr.total }];
-    if (tr.plan.some((v) => v > 0)) series.push({ name: "Plan", color: "var(--text-2)", values: tr.plan, dashed: true });
+    series = [{ name: "Spent", color: "var(--line-main)", values: tr.total, width: 2.5 }];
+    if (tr.plan.some((v) => v > 0)) series.push({ name: "Plan", color: "var(--muted)", values: tr.plan, dashed: true });
   } else if (S.trendMode === "groups") {
     series = SPEND_GROUPS.map((g, i) => ({ name: GROUP_NAMES[g], color: SLOTS[i], values: tr.groups[g] }));
   } else {
-    // Categories: up to five picks; each keeps its colour slot while picked
     const totals = {};
     for (const t of S.tx) if (S.env[t.envelope] && SPEND_GROUPS.includes(S.env[t.envelope].grp) && t.tx_type === "debit")
       totals[t.envelope] = (totals[t.envelope] || 0) + Number(t.amount);
     const ranked = Object.keys(totals).sort((a, b) => totals[b] - totals[a]);
     if (!S.trendPicks.length) S.trendPicks = ranked.slice(0, 3).map((slug, i) => ({ slug, slot: i }));
     S.trendPicks = S.trendPicks.filter((p) => totals[p.slug]);
-    chips.innerHTML = `<div class="chips" role="group" aria-label="Categories to show, up to five">${ranked.map((slug) => {
+    chips.innerHTML = `<div class="chips" role="group" aria-label="Categories to show, up to three">${ranked.map((slug) => {
       const p = S.trendPicks.find((x) => x.slug === slug);
-      return `<button type="button" class="chip" data-pick="${slug}" aria-pressed="${!!p}" ${p ? `style="color:${SLOTS[p.slot]}"` : ""}>
-        ${p ? `<span class="dot" style="background:${SLOTS[p.slot]}"></span>` : ""}<span style="color:var(--text)">${esc(S.env[slug].name)}</span></button>`;
+      return `<button type="button" class="chip" data-pick="${slug}" aria-pressed="${!!p}">
+        ${p ? `<span class="dot" style="background:${SLOTS[p.slot]}"></span>` : ""}${esc(S.env[slug].name)}</button>`;
     }).join("")}</div>`;
     $$("[data-pick]", chips).forEach((b) => b.addEventListener("click", () => {
       const slug = b.dataset.pick, i = S.trendPicks.findIndex((x) => x.slug === slug);
       if (i >= 0) S.trendPicks.splice(i, 1);
-      else if (S.trendPicks.length >= 5) { toast("Show up to five categories at once. Remove one first."); return; }
+      else if (S.trendPicks.length >= 3) { toast("Show up to three categories at once. Remove one first."); return; }
       else {
         const used = S.trendPicks.map((x) => x.slot);
-        S.trendPicks.push({ slug, slot: [0, 1, 2, 3, 4].find((s) => !used.includes(s)) });
+        S.trendPicks.push({ slug, slot: [0, 1, 2].find((s) => !used.includes(s)) });
       }
       drawTrend();
     }));
@@ -426,6 +520,334 @@ function drawTrend() {
   const opts = { labels, longLabels, series, fmt: f, fmtAxis: fs, title: "Spending per month" };
   lineChart(host, opts);
   chartTable($("#trend-tbl"), opts);
+}
+
+// ── More (phones) ──────────────────────────────────────────────────────────
+function more(main) {
+  const pending = S.tx.filter(needsReview).length;
+  main.innerHTML = `
+    <div class="topbar"><h1>More</h1></div>
+    <ul class="menu">
+      <li><a href="#/review">${icon("check")}<span>Review<small>${pending ? `${pending} line${pending === 1 ? "" : "s"} to check` : "Nothing to check"}</small></span>${pending ? `<span class="count">${pending}</span>` : ""}</a></li>
+      <li><a href="#/budgets">${icon("target")}<span>Budgets<small>Monthly targets per category</small></span></a></li>
+      <li><a href="#/settings">${icon("gear")}<span>Settings<small>Pay, rent, statements, categories, rules, goals</small></span></a></li>
+      <li><button type="button" id="m-theme">${icon("dots")}<span>Switch light or dark</span></button></li>
+      <li><button type="button" id="m-out">${icon("dots")}<span>Sign out<small>${esc(S.profile?.email || "")}</small></span></button></li>
+    </ul>`;
+  $("#m-theme").addEventListener("click", toggleTheme);
+  $("#m-out").addEventListener("click", () => sb.auth.signOut());
+}
+
+// ── Investments ────────────────────────────────────────────────────────────
+function invest(main) {
+  if (S.investError) {
+    main.innerHTML = `<div class="topbar"><h1>Investments</h1></div><div class="empty"><h2>Investments are not set up yet</h2>
+      <p>The database needs the investments update (migration 006). ${esc(S.investError)}</p></div>`;
+    return;
+  }
+  const nw = netWorth();
+  const a = { ...DEFAULT_ASSUMPTIONS, ...(S.settings.invest_assumptions || {}) };
+  const now = nw.now, last = nw.series[nw.series.length - 1], prevNw = nw.series[nw.series.length - 2];
+  const pattern = savingPattern(S.tx, S.env, S.months);
+  if (S.assume.saving != null) pattern.saving = S.assume.saving;
+  const blended = blendedReturn(now.rows, a);
+  const horizon = S.horizon;
+  const startM = last.month;
+  const outflows = rentOutflows(S.settings, startM, horizon);
+  const proj = project({ month: startM, cash: last.cash, invest: last.invest }, pattern, a, horizon, outflows, blended);
+  const real = S.realMoney;
+  const end = proj[proj.length - 1];
+  const share = a.invest_share != null ? a.invest_share : pattern.investShare;
+  const fxNow = fxAt(S.fx, today());
+  const priceDay = S.quotes.map((q) => q.quote_date).sort().pop();
+  const byKind = Object.keys(KINDS).map((k) => ({ k, v: now.rows.filter((r) => r.h.kind === k).reduce((s, r) => s + r.value, 0) })).filter((x) => x.v > 0);
+
+  main.innerHTML = `
+    <section class="band">
+      <div class="band-top"><h1>Investments</h1>
+        <div class="band-actions">
+          <button type="button" class="btn on-band ghost" id="inv-scan">Update from a screenshot</button>
+          <button type="button" class="btn on-band" id="inv-add">${icon("plus")}Add holding</button>
+        </div>
+      </div>
+      <div class="stats">
+        <div class="stat stat-main"><p class="stat-label">Net worth today</p><p class="stat-num">${f(last.total)}</p>
+          ${delta(last.total, prevNw?.total)}
+          <p class="stat-sub">${fs(last.cash)} cash in your accounts and ${fs(now.value)} invested</p></div>
+        <div class="stat"><p class="stat-label">Investments</p><p class="stat-num">${fs(now.value)}</p>
+          <span class="delta ${now.gain >= 0 ? "good" : "bad"}">${icon(now.gain >= 0 ? "up" : "down", "di")}${fs(Math.abs(now.gain))}${now.gainPct != null ? `, ${(now.gainPct * 100).toFixed(1)}%` : ""} ${now.gain >= 0 ? "gain" : "loss"}</span></div>
+        <div class="stat"><p class="stat-label">Money put in</p><p class="stat-num">${fs(now.invested)}</p><span class="delta flat">Across ${S.holdings.length} holding${S.holdings.length === 1 ? "" : "s"}</span></div>
+        <div class="stat"><p class="stat-label">In ${monthLabel(end.month, "long")}</p><p class="stat-num">${fs(real ? end.baseReal : end.base)}</p>
+          <span class="delta flat">Likely ${fs(real ? end.lowReal : end.low)} to ${fs(real ? end.highReal : end.high)}</span></div>
+      </div>
+      <div class="band-chart">
+        <div class="panel-head"><h2>Net worth, then projected</h2>
+          <div class="seg" role="group" aria-label="Projection length">
+            ${[12, 36, 60].map((h) => `<button type="button" data-hz="${h}" aria-pressed="${horizon === h}">${h / 12} year${h > 12 ? "s" : ""}</button>`).join("")}
+          </div></div>
+        <div id="nw"></div>
+        <p class="small chart-foot">
+          <label class="switch"><input type="checkbox" id="real" ${real ? "checked" : ""}> In today's money</label>
+          <button type="button" class="linkish" id="nw-table">${S.showNwTable ? "Hide the table" : "Show as a table"}</button></p>
+        <div id="nw-tbl" ${S.showNwTable ? "" : "hidden"}></div>
+      </div>
+    </section>
+
+    <section class="panel proj" aria-labelledby="proj-h">
+      <div class="panel-head"><h2 id="proj-h">How the projection works</h2></div>
+      <p>You keep about <b>${f(pattern.saving)}</b> a month after spending (the middle of your last ${pattern.months} months, so a bonus month does not skew it),
+        and about <b>${Math.round(share * 100)}%</b> of that goes into savings and investments. Your investments are assumed to grow
+        <b>${blended.toFixed(1)}%</b> a year, the mix of the rates below. ${outflows.length ? `Rent of ${f(S.settings.rent_amount)} comes out of savings ${outflows.length === 1 ? "once" : outflows.length + " times"}, in ${outflows.map((o) => monthLabel(o.month, "short") + " " + o.month.slice(0, 4)).join(", ")}.` : ""}
+        The range assumes saving 20% less or more and returns 4 points lower or higher.
+        ${real ? `Figures are shown in today's money, after ${a.inflation}% yearly inflation.` : `In naira of the day; tick "In today's money" to take out ${a.inflation}% yearly inflation.`}</p>
+      <details class="assume"><summary>Change the assumptions</summary>
+        <form id="assume" class="form-grid">
+          <label class="field">Monthly saving<input type="number" step="any" name="saving" value="${Math.round(pattern.saving)}"><span class="hint">From your statements. Change it to test a plan.</span></label>
+          <label class="field">Share invested, %<input type="number" step="any" min="0" max="100" name="invest_share" value="${Math.round(share * 100)}"></label>
+          <label class="field">Savings and money market, % a year<input type="number" step="any" name="savings" value="${a.savings}"></label>
+          <label class="field">T-bills and bonds, % a year<input type="number" step="any" name="fixed" value="${a.fixed}"><span class="hint">364-day T-bill: 17.75%, 9 Dec 2026</span></label>
+          <label class="field">Nigerian shares, % a year<input type="number" step="any" name="ngx" value="${a.ngx}"></label>
+          <label class="field">Dollar assets, % a year in dollars<input type="number" step="any" name="usd_return" value="${a.usd_return}"></label>
+          <label class="field">Naira fall against the dollar, % a year<input type="number" step="any" name="naira_fall" value="${a.naira_fall}"></label>
+          <label class="field">Inflation, % a year<input type="number" step="any" name="inflation" value="${a.inflation}"><span class="hint">14.06% in October 2026 (CBN)</span></label>
+          <div class="form-actions"><button class="btn" type="submit">Save assumptions</button><button class="btn ghost" type="button" id="assume-reset">Use defaults</button></div>
+        </form>
+      </details>
+    </section>
+
+    <section class="section" aria-labelledby="hold-h">
+      <div class="panel-head"><h2 id="hold-h">Holdings</h2>
+        <span class="muted small">${priceDay ? `NGX prices ${fmtDate(priceDay)}` : "No live prices yet"}${fxNow ? `. $1 = ${f(fxNow)}` : ""}
+          <button type="button" class="linkish" id="inv-prices">Refresh prices</button></span></div>
+      ${byKind.length ? `<div class="alloc" role="img" aria-label="${byKind.map((x) => `${KINDS[x.k].name} ${Math.round((x.v / now.value) * 100)}%`).join(", ")}">
+          ${byKind.map((x, i) => `<span style="flex:${x.v};background:${SLOTS[i]}"></span>`).join("")}</div>
+        <ul class="legend alloc-key">${byKind.map((x, i) => `<li><i class="sw" style="background:${SLOTS[i]}"></i>${KINDS[x.k].name} ${Math.round((x.v / now.value) * 100)}%</li>`).join("")}</ul>` : ""}
+      ${S.holdings.length ? `<div class="table-wrap"><table class="stack holdings">
+        <thead><tr><th>Holding</th><th class="num">Value</th><th class="num">Put in</th><th class="num">Gain or loss</th><th>Updated</th><th><span class="sr-only">Actions</span></th></tr></thead>
+        <tbody>${now.rows.sort((x, y) => y.value - x.value).map((r) => {
+          const h = r.h, sc = nw.entries.filter((e) => e.holding_id === h.id && e.source === "statement").length;
+          return `<tr>
+            <td data-l="Holding"><b>${esc(h.name)}</b><span class="sub">${KINDS[h.kind].name}${h.symbol ? `, ${esc(h.symbol)}` : ""}${h.kind === "usd" ? `, $${Math.round(r.native).toLocaleString("en-NG")}` : ""}${h.rate_pct ? `, ${h.rate_pct}% a year` : ""}${sc ? `, ${sc} payment${sc === 1 ? "" : "s"} from statements` : ""}</span></td>
+            <td class="num" data-l="Value">${f(r.value)}</td>
+            <td class="num" data-l="Put in">${f(r.invested)}</td>
+            <td class="num" data-l="Gain or loss"><span class="${r.gain >= 0 ? "under" : "over"}">${icon(r.gain >= 0 ? "up" : "down", "di")}${f(Math.abs(r.gain))}${r.gainPct != null ? ` (${(r.gainPct * 100).toFixed(1)}%)` : ""}</span></td>
+            <td data-l="Updated" class="small">${h.kind === "ngx" ? (r.priceDate ? `Live price ${fmtDate(r.priceDate)}` : "At cost, no price yet") : r.estimated ? `Estimated from ${fmtDate(lastValueDate(h, nw.entries) || h.start_date)}` : `Stated ${fmtDate(lastValueDate(h, nw.entries))}`}</td>
+            <td><button class="btn ghost small" data-upd="${h.id}">Update</button></td></tr>`;
+        }).join("")}</tbody></table></div>`
+      : `<div class="empty"><h2>Add your first holding</h2><p>Savings plans, Nigerian shares, dollar assets, T-bills and deposits. Add what you hold and VenaNow tracks the gain and your net worth.</p>
+          <button class="btn" id="inv-add2">${icon("plus")}Add holding</button></div>`}
+    </section>`;
+
+  $$("[data-hz]").forEach((b) => b.addEventListener("click", () => { S.horizon = Number(b.dataset.hz); render(); }));
+  $("#real").addEventListener("change", (e) => { S.realMoney = e.target.checked; render(); });
+  $("#nw-table").addEventListener("click", () => { S.showNwTable = !S.showNwTable; render(); });
+  $("#inv-add").addEventListener("click", () => openHolding());
+  $("#inv-add2")?.addEventListener("click", () => openHolding());
+  $("#inv-scan").addEventListener("click", () => openScan());
+  $("#inv-prices").addEventListener("click", refreshPrices);
+  $$("[data-upd]").forEach((b) => b.addEventListener("click", () => openUpdate(b.dataset.upd)));
+  $("#assume").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const fd = new FormData(ev.target), num = (k) => Number(fd.get(k));
+    const next = { savings: num("savings"), fixed: num("fixed"), ngx: num("ngx"), usd_return: num("usd_return"), naira_fall: num("naira_fall"),
+      inflation: num("inflation"), invest_share: Math.min(100, Math.max(0, num("invest_share"))) / 100 };
+    if (Object.values(next).some((v) => !Number.isFinite(v))) { toast("Check the numbers in the assumptions."); return; }
+    S.assume.saving = num("saving") === Math.round(savingPattern(S.tx, S.env, S.months).saving) ? null : num("saving");
+    await saveSettings({ invest_assumptions: next });
+    toast("Assumptions saved. The projection uses them now."); render();
+  });
+  $("#assume-reset").addEventListener("click", async () => { S.assume.saving = null; await saveSettings({ invest_assumptions: null }); toast("Back to the default assumptions."); render(); });
+
+  // chart: history solid, projection dashed with its range
+  const hist = nw.series, H = hist.length, all = hist.map((r) => r.month).concat(proj.map((r) => r.month));
+  const pick = (r, k) => (real ? r[k + "Real"] : r[k]);
+  const pad = (arr, before, after) => Array(before).fill(null).concat(arr, Array(after).fill(null));
+  const opts = {
+    labels: all.map((m) => monthLabel(m, "short") + (m.endsWith("-01") || all.length <= 14 ? "" : "")).map((l, i) => (all[i].endsWith("-01") ? `${l} ${all[i].slice(2, 4)}` : l)),
+    longLabels: all.map((m) => monthLabel(m)),
+    series: [
+      { name: "Net worth", color: "var(--line-main)", values: pad(hist.map((r) => r.total), 0, proj.length), width: 2.5 },
+      { name: "Invested", color: "var(--s1)", values: pad(hist.map((r) => r.invest), 0, proj.length) },
+      { name: "Projected", color: "var(--line-main)", dashed: true, values: pad([hist[H - 1].total].concat(proj.map((r) => pick(r, "base"))), H - 1, 0) },
+    ],
+    band: { lo: pad([hist[H - 1].total].concat(proj.map((r) => pick(r, "low"))), H - 1, 0), hi: pad([hist[H - 1].total].concat(proj.map((r) => pick(r, "high"))), H - 1, 0), color: "var(--line-main)", name: "Likely range" },
+    split: H - 1, splitLabel: "Today", fmt: f, fmtAxis: fs, title: "Net worth by month, with a projection",
+  };
+  lineChart($("#nw"), opts);
+  chartTable($("#nw-tbl"), opts);
+}
+
+const lastValueDate = (h, entries) => entries.filter((e) => e.holding_id === h.id && e.kind === "value").map((e) => e.entry_date).sort().pop();
+
+async function saveSettings(patch) {
+  const { error } = await sb.from("user_settings").upsert({ user_id: S.profile.id, ...patch }, { onConflict: "user_id" });
+  if (error) { toast(errText(error)); return; }
+  await loadSettings();
+}
+
+async function refreshPrices() {
+  if (!cfg.apiUrl) { toast("Live prices need the VenaNow server."); return; }
+  toast("Getting the latest prices");
+  try {
+    const { data: { session } } = await sb.auth.getSession();
+    const r = await fetch(cfg.apiUrl.replace(/\/$/, "") + "/api/market/refresh", { method: "POST", headers: { Authorization: "Bearer " + session.access_token } });
+    const body = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(body.detail || "Could not get prices.");
+    await loadInvest();
+    toast(`Prices updated: ${body.quotes || 0} share price${body.quotes === 1 ? "" : "s"}${body.fx ? " and the dollar rate" : ""}.`);
+    render();
+  } catch (e) { toast(errText(e)); }
+}
+
+// Add a holding: the fields follow the kind
+function openHolding() {
+  const t = today();
+  dlg.innerHTML = `<form id="hold" class="dlg-form"><div class="dlg-body">
+    <h2 id="dlg-title">Add a holding</h2>
+    <fieldset class="kinds"><legend>What is it?</legend>
+      ${Object.entries(KINDS).map(([k, v], i) => `<label class="kind"><input type="radio" name="kind" value="${k}" ${i === 0 ? "checked" : ""}><span>${v.name}</span></label>`).join("")}
+    </fieldset>
+    <div class="form-grid" id="hold-fields"></div>
+    <p class="err" id="hold-err" role="alert"></p></div>
+    <div class="dlg-foot"><button type="button" class="btn ghost" data-close>Cancel</button><button class="btn" type="submit">Add holding</button></div></form>`;
+  const fields = {
+    savings: `<label class="field">Name<input name="name" required placeholder="Cowrywise Halal fund"></label>
+      <label class="field">Balance now<input name="value" type="number" step="any" min="0" required></label>
+      <label class="field">Money put in so far<input name="invested" type="number" step="any" min="0"><span class="hint">Leave empty if the statements cover it.</span></label>
+      <label class="field">Yearly rate, %<input name="rate_pct" type="number" step="any" value="${DEFAULT_ASSUMPTIONS.savings}"></label>
+      <label class="field">Find payments in statements<input name="match_text" placeholder="COWRYWISE"><span class="hint">Text in your bank narration for money sent here.</span></label>`,
+    ngx: `<label class="field">Ticker<input name="symbol" required placeholder="GTCO" autocapitalize="characters"></label>
+      <label class="field">Units<input name="units" type="number" step="any" min="0" required></label>
+      <label class="field">Total cost<input name="invested" type="number" step="any" min="0" required></label>
+      <label class="field">Bought on<input name="start_date" type="date" value="${t}"></label>
+      <label class="field">Name<input name="name" placeholder="Optional, e.g. GTCO shares"></label>`,
+    usd: `<label class="field">Name<input name="name" required placeholder="Risevest US stocks"></label>
+      <label class="field">Value now, in dollars<input name="value" type="number" step="any" min="0" required></label>
+      <label class="field">Money put in, in naira<input name="invested" type="number" step="any" min="0"><span class="hint">What left your bank. Leave empty if the statements cover it.</span></label>
+      <label class="field">Find payments in statements<input name="match_text" placeholder="RISEVEST"></label>`,
+    fixed: `<label class="field">Name<input name="name" required placeholder="364-day T-bill"></label>
+      <label class="field">Amount put in<input name="invested" type="number" step="any" min="0" required></label>
+      <label class="field">Yearly rate, %<input name="rate_pct" type="number" step="any" required value="${DEFAULT_ASSUMPTIONS.fixed}"></label>
+      <label class="field">Start date<input name="start_date" type="date" required value="${t}"></label>
+      <label class="field">Maturity date<input name="maturity_date" type="date"></label>`,
+  };
+  const form = $("#hold", dlg);
+  const draw = () => { $("#hold-fields").innerHTML = fields[form.kind.value]; };
+  draw();
+  form.addEventListener("change", (e) => { if (e.target.name === "kind") draw(); });
+  $("[data-close]", dlg).addEventListener("click", () => dlg.close());
+  form.addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const fd = new FormData(form), kind = fd.get("kind"), num = (k) => (fd.get(k) === null || fd.get(k) === "" ? null : Number(fd.get(k)));
+    const err = $("#hold-err");
+    const symbol = String(fd.get("symbol") || "").trim().toUpperCase() || null;
+    const name = String(fd.get("name") || "").trim() || (symbol ? `${symbol} shares` : "");
+    if (!name) { err.textContent = "Give the holding a name."; return; }
+    const start = fd.get("start_date") || t;
+    const h = { user_id: S.profile.id, name, kind, currency: KINDS[kind].currency, symbol, rate_pct: num("rate_pct"),
+      start_date: start, maturity_date: fd.get("maturity_date") || null, match_text: String(fd.get("match_text") || "").trim() || null };
+    const { data, error } = await sb.from("holdings").insert(h).select();
+    if (error) { err.textContent = errText(error); return; }
+    const id = data[0].id, es = [];
+    if (num("invested")) es.push({ kind: "contribution", amount: num("invested"), currency: "NGN", units: num("units"), entry_date: start });
+    if (num("value") != null) es.push({ kind: "value", amount: num("value"), currency: KINDS[kind].currency, entry_date: t });
+    if (es.length) {
+      const { error: e2 } = await sb.from("holding_entries").insert(es.map((e) => ({ user_id: S.profile.id, holding_id: id, source: "manual", ...e })));
+      if (e2) { err.textContent = errText(e2); return; }
+    }
+    await loadInvest(); dlg.close(); toast(`Added ${name}.`); render();
+  });
+  dlg.showModal();
+}
+
+// Update one holding: a new value, money in or out, or remove it
+function openUpdate(id) {
+  const h = S.holdings.find((x) => x.id === id); if (!h) return;
+  const r = holdingAt(h, allEntries(), today(), market());
+  const hist = allEntries().filter((e) => e.holding_id === id).sort((a, b) => (a.entry_date < b.entry_date ? 1 : -1)).slice(0, 8);
+  const unit = h.kind === "usd" ? "in dollars" : "";
+  dlg.innerHTML = `<form id="upd" class="dlg-form"><div class="dlg-body">
+    <h2 id="dlg-title">${esc(h.name)}</h2>
+    <p class="dlg-tx">Worth <b>${f(r?.value || 0)}</b> today against <b>${f(r?.invested || 0)}</b> put in.</p>
+    <fieldset class="kinds"><legend>What happened?</legend>
+      ${h.kind !== "ngx" ? `<label class="kind"><input type="radio" name="what" value="value" checked><span>New value</span></label>` : ""}
+      <label class="kind"><input type="radio" name="what" value="contribution" ${h.kind === "ngx" ? "checked" : ""}><span>${h.kind === "ngx" ? "Bought more" : "Put money in"}</span></label>
+      <label class="kind"><input type="radio" name="what" value="withdrawal"><span>${h.kind === "ngx" ? "Sold" : "Took money out"}</span></label>
+    </fieldset>
+    <div class="form-grid">
+      <label class="field">Amount ${h.kind === "usd" ? "(dollars for a value, naira for money in or out)" : ""}<input name="amount" type="number" step="any" min="0" required></label>
+      ${h.kind === "ngx" ? `<label class="field">Units<input name="units" type="number" step="any" min="0" required></label>` : ""}
+      <label class="field">Date<input name="date" type="date" value="${today()}" required></label>
+    </div>
+    ${hist.length ? `<details><summary>History</summary><ul class="list small">${hist.map((e) => `<li><span>${fmtDate(e.entry_date)}: ${e.kind === "value" ? "value" : e.kind === "contribution" ? "money in" : "money out"} ${e.currency === "USD" ? "$" + Number(e.amount).toLocaleString("en-NG") : f(e.amount)}${e.units ? `, ${e.units} units` : ""}</span><span class="muted">${e.source === "statement" ? "from statement" : e.source === "screenshot" ? "from screenshot" : ""}</span></li>`).join("")}</ul></details>` : ""}
+    <p class="err" id="upd-err" role="alert"></p></div>
+    <div class="dlg-foot"><button type="button" class="btn danger" id="upd-del">Remove holding</button><span style="flex:1"></span>
+      <button type="button" class="btn ghost" data-close>Cancel</button><button class="btn" type="submit">Save</button></div></form>`;
+  const form = $("#upd", dlg);
+  $("[data-close]", dlg).addEventListener("click", () => dlg.close());
+  $("#upd-del").addEventListener("click", async (e) => {
+    if (e.target.dataset.sure !== "1") { e.target.dataset.sure = "1"; e.target.textContent = "Remove, are you sure?"; return; }
+    const { error } = await sb.from("holdings").delete().eq("id", id);
+    if (error) { toast(errText(error)); return; }
+    await loadInvest(); dlg.close(); toast(`Removed ${h.name}.`); render();
+  });
+  form.addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const fd = new FormData(form), what = fd.get("what"), amount = Number(fd.get("amount"));
+    if (!(amount >= 0)) { $("#upd-err").textContent = "Enter an amount."; return; }
+    const row = { user_id: S.profile.id, holding_id: id, kind: what, amount, entry_date: fd.get("date"), source: "manual",
+      currency: what === "value" ? KINDS[h.kind].currency : "NGN", units: fd.get("units") ? Number(fd.get("units")) : null };
+    const { error } = await sb.from("holding_entries").insert(row);
+    if (error) { $("#upd-err").textContent = errText(error); return; }
+    await loadInvest(); dlg.close(); toast(`Updated ${h.name}.`); render();
+  });
+  dlg.showModal();
+}
+
+// Read balances from a screenshot of an investment app
+function openScan() {
+  dlg.innerHTML = `<div class="dlg-body">
+    <h2 id="dlg-title">Update from a screenshot</h2>
+    <p>Take a screenshot of your portfolio in Cowrywise, Risevest, Bamboo, PiggyVest or your broker. VenaNow reads each balance and matches it to your holdings. You check the numbers before anything is saved.</p>
+    <label class="btn" style="align-self:flex-start">Choose a screenshot<input type="file" id="scan-file" class="sr-only" accept="image/*"></label>
+    <div id="scan-out"></div></div>
+    <div class="dlg-foot"><button type="button" class="btn ghost" data-close>Close</button></div>`;
+  $("[data-close]", dlg).addEventListener("click", () => dlg.close());
+  $("#scan-file").addEventListener("change", async (e) => {
+    const file = e.target.files[0]; if (!file) return;
+    const out = $("#scan-out");
+    out.innerHTML = `<p role="status">Reading ${esc(file.name)}</p><div class="progress"><i></i></div>`;
+    try {
+      const { data: { session } } = await sb.auth.getSession();
+      const fd = new FormData(); fd.append("file", file);
+      const r = await fetch(cfg.apiUrl.replace(/\/$/, "") + "/api/investments/scan", { method: "POST", headers: { Authorization: "Bearer " + session.access_token }, body: fd });
+      const body = await r.json().catch(() => ({}));
+      if (!r.ok) throw new Error(body.detail || "Could not read the screenshot.");
+      const items = body.items || [];
+      if (!items.length) { out.innerHTML = `<p class="err">No balances found. Try a screenshot that shows each holding's value.</p>`; return; }
+      out.innerHTML = `<form id="scan-form"><p class="small muted">${esc(body.note || "Check each value, pick the holding it belongs to, then save.")}</p>
+        <ul class="list">${items.map((it, i) => `<li style="flex-wrap:wrap;gap:8px">
+          <span style="flex:1 1 160px"><b>${esc(it.label)}</b><span class="sub">${it.currency === "USD" ? "Dollars" : "Naira"}</span></span>
+          <input type="number" step="any" name="v${i}" value="${Number(it.value)}" aria-label="Value for ${esc(it.label)}" style="max-width:150px">
+          <select name="h${i}" aria-label="Holding for ${esc(it.label)}"><option value="">Skip</option>${S.holdings.filter((h) => h.kind !== "ngx").map((h) =>
+            `<option value="${h.id}" ${it.holding_id === h.id ? "selected" : ""}>${esc(h.name)}</option>`).join("")}</select></li>`).join("")}</ul>
+        <div class="form-actions"><button class="btn" type="submit">Save values</button></div></form>`;
+      $("#scan-form").addEventListener("submit", async (ev) => {
+        ev.preventDefault();
+        const fd2 = new FormData(ev.target), rows = [];
+        items.forEach((it, i) => {
+          const hid = fd2.get("h" + i); if (!hid) return;
+          const h = S.holdings.find((x) => x.id === hid);
+          rows.push({ user_id: S.profile.id, holding_id: hid, kind: "value", amount: Number(fd2.get("v" + i)), currency: KINDS[h.kind].currency, entry_date: today(), source: "screenshot" });
+        });
+        if (!rows.length) { toast("Pick at least one holding."); return; }
+        const { error } = await sb.from("holding_entries").insert(rows);
+        if (error) { toast(errText(error)); return; }
+        await loadInvest(); dlg.close(); toast(`Saved ${rows.length} value${rows.length === 1 ? "" : "s"} from the screenshot.`); render();
+      });
+    } catch (err) { out.innerHTML = `<p class="err">${esc(errText(err))}</p>`; }
+  });
+  dlg.showModal();
 }
 
 // ── Review queue ───────────────────────────────────────────────────────────
