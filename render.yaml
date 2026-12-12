@@ -18,6 +18,6 @@ services:
       - key: ANTHROPIC_MODEL
         value: claude-sonnet-5-5
       - key: ALLOWED_ORIGINS
-        value: https://venanow.netlify.app,http://localhost:5173
+        value: https://venanow-8ax0.netlify.app,http://localhost:5173
       - key: MAX_UPLOAD_SIZE_MB
         value: "15"
