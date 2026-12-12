@@ -91,8 +91,31 @@ export function trend(tx, env, budgets, months, skip = []) {
   };
 }
 
+/** The person's past answers point somewhere other than the current category. */
+export const hasSuggestion = (t) => !!t.learned_envelope && t.learned_envelope !== t.envelope
+  && Number(t.learned_confidence ?? 0) >= 0.3;
+
+/** Unchecked lines VenaNow is unsure about, or where past answers disagree with the current category. */
 export const needsReview = (t) => !t.reviewed_at && t.envelope_source !== "manual" && t.envelope_source !== "user"
-  && Number(t.envelope_confidence ?? 1) < 0.6;
+  && (Number(t.envelope_confidence ?? 1) < 0.6 || hasSuggestion(t));
+
+/**
+ * What the learner did between two loads of the lines, leaving out the lines the
+ * person acted on. `before` maps id to [envelope, source, needed review].
+ *   moved:   lines put in a learned category, or returned to their original guess
+ *   cleared: lines that needed checking and now don't, because answers backed them up
+ */
+export function learnedChanges(before, after, skip = []) {
+  let moved = 0, cleared = 0;
+  for (const t of after) {
+    if (skip.includes(t.id)) continue;
+    const b = before.get(t.id);
+    if (!b) continue;
+    if (b[0] !== t.envelope && (t.envelope_source === "learned" || b[1] === "learned")) moved++;
+    else if (b[2] && !needsReview(t) && t.envelope_source === "learned") cleared++;
+  }
+  return { moved, cleared };
+}
 
 /**
  * Flags for a month. Each flag: { level: bad|warn|good, title, body, action: {label, href} }.

@@ -3,7 +3,7 @@
 
 import {
   SPEND_GROUPS, GROUP_NAMES, monthOf, monthLabel, money, shortMoney, monthsIn, budgetFor, monthTotals,
-  trend, flags, needsReview, guessMatch, similarLines, unescapeRule, monthlyRent, fmtDate, planSkip,
+  trend, flags, needsReview, hasSuggestion, learnedChanges, guessMatch, similarLines, unescapeRule, monthlyRent, fmtDate, planSkip,
 } from "./calc.js";
 import { lineChart, chartTable } from "./chart.js";
 import {
@@ -67,7 +67,7 @@ async function fetchAll(make) {
   }
 }
 
-const TX_COLS = "id,account_id,upload_id,tx_date,description,raw_description,amount,tx_type,balance,merchant,channel,envelope,envelope_source,envelope_confidence,reviewed_at,statement_line";
+const TX_COLS = "id,account_id,upload_id,tx_date,description,raw_description,amount,tx_type,balance,merchant,channel,envelope,envelope_source,envelope_confidence,reviewed_at,statement_line,learned_envelope,learned_confidence,learned_reason";
 
 async function loadTx() {
   S.tx = await fetchAll(() => sb.from("transactions").select(TX_COLS)
@@ -852,34 +852,61 @@ function openScan() {
 
 // ── Review queue ───────────────────────────────────────────────────────────
 function review(main) {
-  const q = S.tx.filter(needsReview).sort((a, b) => b.amount - a.amount);
+  const q = S.tx.filter(needsReview).sort((a, b) => Number(hasSuggestion(b)) - Number(hasSuggestion(a)) || b.amount - a.amount);
+  const name = (slug) => esc(S.env[slug]?.name || "None");
   main.innerHTML = `
     <div class="topbar"><h1>Review</h1></div>
-    <p class="subline" style="margin:-12px 0 20px">These lines could belong in more than one category. Keep the suggestion or change it. When you change one, you can apply it to every similar line, now and in future statements.</p>
-    ${q.length ? `<ul class="queue">${q.map((t) => `
+    <p class="subline" style="margin:-12px 0 20px">These lines could belong in more than one category. Keep the suggestion or change it. Every answer teaches VenaNow: after two matching answers for the same payee or shop, it files the next ones for you.</p>
+    ${q.length ? `<ul class="queue">${q.map((t) => {
+      const sug = hasSuggestion(t);
+      return `
       <li class="q-item" data-id="${t.id}">
         <div>
           <p class="desc">${esc(t.description || t.raw_description)}</p>
           <p class="meta">${fmtDate(t.tx_date)}, <span class="num">${f(t.amount)}</span> ${t.tx_type === "debit" ? "out" : "in"}</p>
-          <p class="guess">Suggested: <strong>${esc(S.env[t.envelope]?.name || "None")}</strong></p>
+          ${sug
+            ? `<p class="guess">Your past answers suggest <strong>${name(t.learned_envelope)}</strong>, <span class="why">like ${esc(t.learned_reason || "")}</span>. Now in ${name(t.envelope)}.</p>`
+            : `<p class="guess">Suggested: <strong>${name(t.envelope)}</strong>${t.envelope_source === "learned" && t.learned_reason ? ` <span class="why">(learned from ${esc(t.learned_reason)})</span>` : ""}</p>`}
         </div>
         <div class="q-actions">
-          <button class="btn ghost small" data-keep="${t.id}">Keep ${esc(S.env[t.envelope]?.name || "")}</button>
-          <button class="btn small" data-change="${t.id}">Change category</button>
+          ${sug ? `<button class="btn small" data-use="${t.id}">Use ${name(t.learned_envelope)}</button>` : ""}
+          <button class="btn ghost small" data-keep="${t.id}">Keep ${name(t.envelope)}</button>
+          <button class="btn ${sug ? "ghost " : ""}small" data-change="${t.id}">Change category</button>
         </div>
-      </li>`).join("")}</ul>`
+      </li>`; }).join("")}</ul>`
     : `<div class="empty"><h2>Nothing to review</h2><p>Every line has a category you have confirmed or VenaNow is sure about. You can still change any line from Transactions.</p>
        <a class="btn ghost" href="#/transactions">Go to transactions</a></div>`}`;
   $$("[data-keep]").forEach((b) => b.addEventListener("click", async () => {
     b.disabled = true;
-    const { error } = await sb.rpc("confirm_category", { p_tx: b.dataset.keep });
-    if (error) { toast(errText(error)); b.disabled = false; return; }
     const t = S.tx.find((x) => x.id === b.dataset.keep);
-    t.reviewed_at = new Date().toISOString();
-    toast(`Kept ${S.env[t.envelope]?.name}.`);
+    const before = snapshot();
+    const { error } = await sb.rpc("confirm_category", { p_tx: t.id });
+    if (error) { toast(errText(error)); b.disabled = false; return; }
+    await loadTx();
+    toast(`Kept ${S.env[t.envelope]?.name}.${taught(before, [t.id])}`);
+    render();
+  }));
+  $$("[data-use]").forEach((b) => b.addEventListener("click", async () => {
+    b.disabled = true;
+    const t = S.tx.find((x) => x.id === b.dataset.use), env = t.learned_envelope, before = snapshot();
+    const { error } = await sb.rpc("recategorize", { p_tx: t.id, p_envelope: env, p_scope: "one", p_match: null });
+    if (error) { toast(errText(error)); b.disabled = false; return; }
+    await loadTx();
+    toast(`Moved to ${S.env[env]?.name}.${taught(before, [t.id])}`);
     render();
   }));
   $$("[data-change]").forEach((b) => b.addEventListener("click", () => openRecat(b.dataset.change)));
+}
+
+/** Category, source and review state of every line, to spot what the learner changed. */
+function snapshot() { return new Map(S.tx.map((t) => [t.id, [t.envelope, t.envelope_source, needsReview(t)]])); }
+function taught(before, skip) {
+  const { moved, cleared } = learnedChanges(before, S.tx, skip);
+  const lines = (n) => `${n} similar line${n === 1 ? "" : "s"}`;
+  if (moved && cleared) return ` VenaNow learned from this: moved ${lines(moved)} and ${cleared} more no longer need checking.`;
+  if (moved) return ` VenaNow learned from this and moved ${lines(moved)}.`;
+  if (cleared) return ` VenaNow learned from this: ${lines(cleared)} no longer need checking.`;
+  return "";
 }
 
 // ── Recategorise dialog ────────────────────────────────────────────────────
@@ -949,18 +976,23 @@ function openRecat(id) {
         await loadEnvelopes();
       }
       if (envSlug === t.envelope && scope === "one") {
-        await sb.rpc("confirm_category", { p_tx: t.id });
-        t.reviewed_at = new Date().toISOString();
-        dlg.close(); toast(`Kept ${S.env[envSlug].name}.`); render(); return;
+        const before = snapshot();
+        const { error } = await sb.rpc("confirm_category", { p_tx: t.id });
+        if (error) throw error;
+        await loadTx();
+        dlg.close(); toast(`Kept ${S.env[envSlug].name}.${taught(before, [t.id])}`); render(); return;
       }
+      const before = snapshot();
       const { data, error } = await sb.rpc("recategorize", { p_tx: t.id, p_envelope: envSlug, p_scope: scope, p_match: scope === "similar" ? match : null });
       if (error) throw error;
       await Promise.all([loadTx(), scope === "similar" ? loadRules() : null]);
+      // lines the rule itself changed are not the learner's doing
+      const ruled = scope === "similar" ? S.tx.filter((x) => x.envelope_source === "user" && before.get(x.id)?.[1] !== "user").map((x) => x.id) : [];
       dlg.close();
       const n = data?.lines_changed ?? 1;
-      toast(scope === "similar"
+      toast((scope === "similar"
         ? `Moved ${n} line${n === 1 ? "" : "s"} to ${S.env[envSlug].name}. Future statements will follow this rule.`
-        : `Moved to ${S.env[envSlug].name}.`);
+        : `Moved to ${S.env[envSlug].name}.`) + taught(before, [t.id, ...ruled]));
       render();
     } catch (e) { err.textContent = errText(e); btn.disabled = false; }
   });
@@ -984,7 +1016,7 @@ function transactions(main, r) {
   const out = rows.filter((t) => t.tx_type === "debit").reduce((s, t) => s + Number(t.amount), 0);
   const inn = rows.filter((t) => t.tx_type === "credit").reduce((s, t) => s + Number(t.amount), 0);
   const shown = rows.slice(0, S.txLimit);
-  const srcName = { manual: "set by you", user: "your rule", holder: "own account", rule: "", amount: "", category: "" };
+  const srcName = { manual: "set by you", user: "your rule", holder: "own account", learned: "learned", rule: "", amount: "", category: "" };
 
   main.innerHTML = `
     <div class="topbar"><h1>Transactions</h1></div>
@@ -1006,7 +1038,7 @@ function transactions(main, r) {
         <td><span class="desc">${esc(t.description || t.raw_description)}</span>${t.description && t.raw_description && t.raw_description !== t.description ? `<span class="sub">${esc(t.raw_description.slice(0, 90))}</span>` : ""}</td>
         <td><button class="cat-btn" data-change="${t.id}" aria-label="Change category, now ${esc(S.env[t.envelope]?.name || "none")}">
           ${needsReview(t) ? `<span aria-hidden="true" style="color:var(--warn)">●</span>` : ""}${esc(S.env[t.envelope]?.name || "None")}
-          ${srcName[t.envelope_source] ? `<span class="src">${srcName[t.envelope_source]}</span>` : ""}</button></td>
+          ${srcName[t.envelope_source] ? `<span class="src"${t.envelope_source === "learned" && t.learned_reason ? ` title="Learned from ${esc(t.learned_reason)}"` : ""}>${srcName[t.envelope_source]}</span>` : ""}</button></td>
         <td class="num money-out">${t.tx_type === "debit" ? f(t.amount) : ""}</td>
         <td class="num money-in">${t.tx_type === "credit" ? f(t.amount) : ""}</td>
         <td class="num muted">${t.balance != null ? f(t.balance) : ""}</td>

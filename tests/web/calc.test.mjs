@@ -3,7 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   budgetFor, monthTotals, trend, flags, guessMatch, similarLines, unescapeRule, monthlyRent,
-  shortMoney, money, needsReview, planSkip,
+  shortMoney, money, needsReview, planSkip, hasSuggestion, learnedChanges,
 } from "../../web/calc.js";
 
 const env = Object.fromEntries([
@@ -117,4 +117,31 @@ test("small helpers", () => {
   assert.equal(needsReview({ envelope_confidence: 0.4 }), true);
   assert.equal(needsReview({ envelope_confidence: 0.4, reviewed_at: "x" }), false);
   assert.equal(needsReview({ envelope_confidence: 0.4, envelope_source: "manual" }), false);
+});
+
+test("learned suggestions put a line in review only when they disagree", () => {
+  const base = { reviewed_at: null, envelope_source: "rule", envelope_confidence: 0.95, envelope: "food_delivery" };
+  assert.equal(needsReview(base), false);
+  assert.equal(needsReview({ ...base, learned_envelope: "groceries", learned_confidence: 0.5 }), true);
+  assert.equal(needsReview({ ...base, learned_envelope: "groceries", learned_confidence: 0.2 }), false);
+  assert.equal(needsReview({ ...base, learned_envelope: "food_delivery", learned_confidence: 0.9 }), false);
+  assert.equal(needsReview({ ...base, envelope_source: "manual", learned_envelope: "groceries", learned_confidence: 0.9 }), false);
+  assert.equal(hasSuggestion({ ...base, learned_envelope: "groceries", learned_confidence: 0.3 }), true);
+  // a learned line the learner is sure about leaves the queue
+  assert.equal(needsReview({ ...base, envelope: "transport", envelope_source: "learned", envelope_confidence: 0.75, learned_envelope: "transport", learned_confidence: 0.75 }), false);
+});
+
+test("learnedChanges counts what the learner did, not what the person did", () => {
+  const before = new Map([
+    ["a", ["transport", "amount", true]], ["b", ["transport", "amount", true]],
+    ["c", ["family_support", "learned", false]], ["d", ["one_offs", "amount", true]], ["e", ["eating_out", "rule", true]],
+  ]);
+  const after = [
+    { id: "a", envelope: "family_support", envelope_source: "manual", reviewed_at: "x" },              // the person's own change
+    { id: "b", envelope: "family_support", envelope_source: "learned", envelope_confidence: 0.75 },    // moved by learning
+    { id: "c", envelope: "transport", envelope_source: "amount", envelope_confidence: 0.55 },          // back to its guess
+    { id: "d", envelope: "one_offs", envelope_source: "amount", envelope_confidence: 0.5 },            // untouched, still in review
+    { id: "e", envelope: "eating_out", envelope_source: "learned", envelope_confidence: 0.75 },        // same category, now sure
+  ];
+  assert.deepEqual(learnedChanges(before, after, ["a"]), { moved: 2, cleared: 1 });
 });

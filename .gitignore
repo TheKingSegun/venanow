@@ -6,3 +6,6 @@ __pycache__/
 
 # Web app config (written by web/build.sh on Netlify)
 web/config.js
+
+# Netlify CLI state
+.netlify/

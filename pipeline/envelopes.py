@@ -13,7 +13,9 @@ This stage runs after the classifier and adds four columns:
     envelope            slug of the budget envelope, e.g. "food_delivery"
     envelope_group      needs / wants / debt / savings / transfer / work /
                         income / pass_through
-    envelope_source     "rule", "holder", "amount", "category" or "user"
+    envelope_source     "rule", "holder", "amount", "category" or "user"; the
+                        database later adds "manual" (set by hand) and "learned"
+                        (follows the person's earlier answers, migration 007)
     envelope_confidence 0.0 to 1.0, kept so uncertain lines can be reviewed
 
 Order of evaluation (first match wins, specific before generic):

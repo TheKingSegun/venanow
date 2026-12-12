@@ -62,6 +62,10 @@ Flags cover spending over plan or over regular pay, categories over target or wi
 
 **A statement should prove itself.** First Bank prints its total debits and credits on page one. The pipeline reads them and checks the parsed lines add up to the kobo; a mismatch is a warning on the upload, not a silent error.
 
+**Learning from answers.** Every line someone keeps or changes is an example. Narrations are cut into words, with bank plumbing (FIP, MB, REF, bank codes, months) and letter-and-digit reference codes removed, and rarer words weigh more. A new or unchecked line that shares most of its weighted words with earlier answers (weighted overlap of 0.5 or more) follows those answers. Confidence grows with agreement: one matching answer gives at most 0.5 (a suggestion in the review queue), two give 0.75, five give 0.97. A learned category only replaces the original guess when it is surer than that guess, so two answers beat a transfer guessed from its size, but it takes five to overrule a built-in merchant rule. The original guess is kept, so a line goes back to it if the answers change. It all runs in the database (migration 007), after each upload and inside every confirm or change, so one tap in the review queue updates look-alike lines straight away.
+
+On two months of real First Bank statements, replaying the lines in date order and learning only from earlier ones, it made 49 confident guesses and all 49 were right, plus 15 suggestions that were all right. An earlier version matched a Google Play card payment to Glovo because both narrations end in "VICTORIA ISLA"; a line's own distinctive words now count against a match. The honest limit: most unnamed transfers in those two months went to people paid once, so only 8 of 46 uncertain lines had a payee seen before. Learning pays off over more months, not in the first.
+
 ## Decisions, and what I rejected
 
 **Rules before machine learning.** There is no public labelled dataset of Nigerian transactions, and a model trained on foreign data would not know what LAWMA is. Rules give a working baseline today and produce the labels a model can learn from later. A TF-IDF and logistic regression stage is built in, but it only overrides a rule when its confidence is above 0.65.
@@ -98,7 +102,8 @@ Stated plainly, so nobody has to guess what is finished:
 
 | Area | Status |
 |---|---|
-| Web app: sign-in, upload and photo, review, recategorise, trend lines, flags, budgets, settings | Working against the database; tested with a mocked backend, not yet deployed |
+| Web app: sign-in, upload and photo, review, recategorise, trend lines, flags, budgets, settings | Deployed on Netlify against the live database; uploads wait for the API on Render |
+| Learning categories from answers | Working in the database (migration 007); 15 tests against PostgreSQL, checked on real statements |
 | Scanned PDFs and photos | Tesseract reads clean scans; a synthetic photo of a real statement reconciled 118 of 118 lines. Harsh photos need the Claude fallback, which needs `ANTHROPIC_API_KEY` |
 | Statement upload, background processing, job status | Working; the job store is in memory, so run one API instance |
 | First Bank PDFs and CSVs, budget envelopes, reconciliation against stated totals | Working, tested on two months of real statements |
@@ -122,6 +127,8 @@ docker-compose up -d db
 uvicorn api.main:app --reload --port 8000
 python -m pytest tests -q
 node --test tests/web/*.mjs
+# the learning tests need a throwaway PostgreSQL; they are skipped without it
+VENANOW_TEST_PG="host=localhost port=5432 user=postgres" python -m pytest tests/test_learning_sql.py -q
 ```
 
 Run the pipeline on a sample statement without the API:
@@ -172,7 +179,7 @@ analytics/   health_score, forecaster, recommender
 pipeline/ocr.py        scanned PDFs and photos: Tesseract, image clean-up, Claude vision fallback
 api/         FastAPI: statement upload and job status, Supabase token checks, database writes
 web/         the web app: plain HTML, CSS and JavaScript, no build step (calc.js and invest.js hold the money logic)
-models/      PostgreSQL schema and migrations (002 envelopes, 003 old policy cleanup, 004 security, 005 settings and recategorise, 006 investments)
+models/      PostgreSQL schema and migrations (002 envelopes, 003 old policy cleanup, 004 security, 005 settings and recategorise, 006 investments, 007 learning from answers)
 utils/       naira parsing, bank profiles, logging
 tests/       pipeline, OCR and API tests (pytest); tests/web for the app's money logic (node --test)
 sample_data/ synthetic GTBank, OPay and First Bank statements, plus the generator

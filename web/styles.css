@@ -366,6 +366,7 @@ td .desc { display: block; max-width: 46ch; overflow-wrap: anywhere; }
 .q-item .desc { font-weight: 600; overflow-wrap: anywhere; }
 .q-item .meta { color: var(--muted); font-size: 0.875rem; margin-top: 2px; }
 .q-item .guess { margin-top: 8px; font-size: 0.875rem; color: var(--text-2); }
+.q-item .guess .why { font-style: italic; }
 .q-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
 @media (max-width: 640px) { .q-item { grid-template-columns: 1fr; } .q-actions { justify-content: flex-start; } }
 
