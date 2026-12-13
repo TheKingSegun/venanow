@@ -14,7 +14,24 @@ CREATE OR REPLACE FUNCTION auth.uid() RETURNS UUID LANGUAGE sql STABLE AS $$
 $$;
 GRANT USAGE ON SCHEMA auth TO anon, authenticated, service_role;
 
-CREATE TABLE users (id UUID PRIMARY KEY DEFAULT uuid_generate_v4(), auth_id UUID, email TEXT);
+CREATE TABLE users (id UUID PRIMARY KEY DEFAULT uuid_generate_v4(), auth_id UUID, email TEXT UNIQUE,
+  full_name TEXT, currency VARCHAR(3), created_at TIMESTAMPTZ DEFAULT now(), updated_at TIMESTAMPTZ DEFAULT now());
+CREATE TABLE user_settings (user_id UUID PRIMARY KEY REFERENCES users(id), base_salary NUMERIC);
+
+-- Sign-in accounts, as Supabase keeps them, with the original sign-up trigger
+CREATE TABLE auth.users (id UUID PRIMARY KEY, email TEXT, email_confirmed_at TIMESTAMPTZ, raw_user_meta_data JSONB);
+CREATE FUNCTION public.handle_new_user() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER SET search_path = public AS $$
+BEGIN
+    UPDATE public.users SET auth_id = NEW.id, updated_at = NOW() WHERE email = NEW.email AND auth_id IS NULL;
+    IF NOT FOUND THEN
+        INSERT INTO public.users (id, auth_id, email, full_name, currency, created_at, updated_at)
+        VALUES (NEW.id, NEW.id, NEW.email, COALESCE(NEW.raw_user_meta_data->>'full_name', split_part(NEW.email, '@', 1)), 'NGN', NOW(), NOW())
+        ON CONFLICT (id) DO NOTHING;
+    END IF;
+    INSERT INTO public.user_settings (user_id, base_salary) SELECT id, 0 FROM public.users WHERE auth_id = NEW.id ON CONFLICT (user_id) DO NOTHING;
+    RETURN NEW;
+END $$;
+CREATE TRIGGER on_auth_user_created AFTER INSERT ON auth.users FOR EACH ROW EXECUTE FUNCTION public.handle_new_user();
 CREATE TABLE envelopes (slug VARCHAR(40) PRIMARY KEY, name TEXT, grp TEXT, kind TEXT, sort INT, owner_id UUID);
 CREATE TABLE envelope_rules (
   id UUID PRIMARY KEY DEFAULT uuid_generate_v4(), user_id UUID REFERENCES users(id), envelope VARCHAR(40),

@@ -149,7 +149,9 @@ The upload endpoint requires a Supabase login token (the user ID comes from the 
 
 **Live prices.** The dollar rate comes from open.er-api.com with no key. NGX share prices need a market data provider: set `NGX_PRICE_URL` (with `{symbol}` in it) and `NGX_PRICE_KEY` on the API; until then shares are valued at cost. Reading investment screenshots needs `ANTHROPIC_API_KEY`.
 
-**Web app (Netlify).** Link the repository with base directory `web`. `web/build.sh` writes `config.js` from `VENANOW_SUPABASE_URL`, `VENANOW_SUPABASE_KEY` (the publishable key; the script refuses a secret key) and `VENANOW_API_URL`. In Supabase, add the site address under Authentication, URL configuration, so confirmation and reset links come back to it. For local work, copy `web/config.example.js` to `web/config.js` and serve the folder with any static server.
+**Web app (Netlify).** Link the repository with base directory `web`. `web/build.sh` writes `config.js` from `VENANOW_SUPABASE_URL`, `VENANOW_SUPABASE_KEY` (the publishable key; the script refuses a secret key) and `VENANOW_API_URL`. In Supabase, add the site address under Authentication, URL configuration, so confirmation and reset links come back to it.
+
+**Google sign-in.** In Google Cloud, create an OAuth client of type Web application, with the site address as an authorised JavaScript origin and `https://<project>.supabase.co/auth/v1/callback` as the authorised redirect URI. Paste its client ID and secret into Supabase under Authentication, Sign In / Providers, Google, and add the site address with `/**` to the redirect URLs. The app reads the project's public auth settings and only shows "Continue with Google" once the provider is on, so nothing breaks before then. For local work, copy `web/config.example.js` to `web/config.js` and serve the folder with any static server.
 
 ## Load statements into the database
 
@@ -164,7 +166,7 @@ This prints SQL to review or paste into the Supabase SQL editor; add `--execute`
 
 ## Security notes
 
-The browser only ever holds the publishable key and the person's own sign-in token; every read and write goes through row level security, and recategorising runs as database functions with the caller's rights. The API holds the service key, verifies the Supabase token on every request, filters every query by the caller's own id, and only reads statements. Uploaded files are deleted once read.
+Data loaded before someone signs up is linked to their account only once their email is proven, by the confirmation link or by Google (migration 008). Keep email confirmation switched on: with it off, anyone could sign up with another person's address. The browser only ever holds the publishable key and the person's own sign-in token; every read and write goes through row level security, and recategorising runs as database functions with the caller's rights. The API holds the service key, verifies the Supabase token on every request, filters every query by the caller's own id, and only reads statements. Uploaded files are deleted once read.
 
 Migration 002 fixes row level security: the original policies compared `auth.uid()` with `user_id`, but `user_id` points at `public.users.id`, so no signed-in user could ever see their own rows. Migration 004 closes a worse gap: two original views ran with the owner's rights and bypassed row level security, so anyone with the public API key could read every user's figures through them. Both views now obey the caller's access and no personal table is readable before sign-in.
 
@@ -179,7 +181,7 @@ analytics/   health_score, forecaster, recommender
 pipeline/ocr.py        scanned PDFs and photos: Tesseract, image clean-up, Claude vision fallback
 api/         FastAPI: statement upload and job status, Supabase token checks, database writes
 web/         the web app: plain HTML, CSS and JavaScript, no build step (calc.js and invest.js hold the money logic)
-models/      PostgreSQL schema and migrations (002 envelopes, 003 old policy cleanup, 004 security, 005 settings and recategorise, 006 investments, 007 learning from answers)
+models/      PostgreSQL schema and migrations (002 envelopes, 003 old policy cleanup, 004 security, 005 settings and recategorise, 006 investments, 007 learning from answers, 008 safe account linking)
 utils/       naira parsing, bank profiles, logging
 tests/       pipeline, OCR and API tests (pytest); tests/web for the app's money logic (node --test)
 sample_data/ synthetic GTBank, OPay and First Bank statements, plus the generator

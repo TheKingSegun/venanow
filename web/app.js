@@ -20,7 +20,16 @@ if (!cfg.supabaseUrl || !cfg.supabaseKey || !window.supabase) {
     <p>Copy config.example.js to config.js and fill in the Supabase URL, publishable key and API address.</p></div>`;
   throw new Error("Missing config");
 }
+// A cancelled or failed Google sign-in comes back with the reason in the address
+const backFromSignIn = new URLSearchParams(location.hash.replace(/^#\/?/, "") + "&" + location.search.slice(1));
+let signInProblem = backFromSignIn.get("error_description");
+
 const sb = window.supabase.createClient(cfg.supabaseUrl, cfg.supabaseKey);
+
+// Show "Continue with Google" only once Google is switched on in Supabase, so the
+// button never leads to an error page. The settings endpoint is public.
+const googleReady = fetch(`${cfg.supabaseUrl}/auth/v1/settings`, { headers: { apikey: cfg.supabaseKey } })
+  .then((r) => (r.ok ? r.json() : {})).then((x) => !!x?.external?.google).catch(() => false);
 
 // ── State ──────────────────────────────────────────────────────────────────
 const S = {
@@ -163,6 +172,9 @@ function renderAuth(mode = "in", note = "") {
       <form id="auth-form" novalidate>
         <h2>${mode === "up" ? "Create your account" : mode === "reset" ? "Reset your password" : "Sign in"}</h2>
         ${note ? `<p class="small" role="status">${esc(note)}</p>` : ""}
+        ${mode !== "reset" ? `<div id="google-box" class="google-box" hidden>
+          <button type="button" class="btn ghost" id="google">Continue with Google</button>
+          <p class="or" aria-hidden="true"><span>or with your email</span></p></div>` : ""}
         ${mode === "up" ? `<label class="field">Your name<input name="name" type="text" autocomplete="name" required></label>` : ""}
         <label class="field">Email<input name="email" type="email" autocomplete="email" required></label>
         ${mode !== "reset" ? `<label class="field">Password<input name="password" type="password" minlength="8" autocomplete="${mode === "up" ? "new-password" : "current-password"}" required>
@@ -178,6 +190,13 @@ function renderAuth(mode = "in", note = "") {
     </section>
   </div>`;
   $$("[data-mode]").forEach((b) => b.addEventListener("click", () => renderAuth(b.dataset.mode)));
+  if (mode !== "reset") googleReady.then((ok) => { const box = $("#google-box"); if (ok && box) box.hidden = false; });
+  $("#google")?.addEventListener("click", async (ev) => {
+    ev.currentTarget.disabled = true;
+    // Google sends the person back here; the Supabase client reads the session from the address
+    const { error } = await sb.auth.signInWithOAuth({ provider: "google", options: { redirectTo: location.origin + "/" } });
+    if (error) { $("#auth-err").textContent = errText(error); ev.currentTarget.disabled = false; }
+  });
   $("#auth-form").addEventListener("submit", async (ev) => {
     ev.preventDefault();
     const fd = new FormData(ev.target), err = $("#auth-err"), btn = ev.target.querySelector("button[type=submit]");
@@ -1403,7 +1422,16 @@ addEventListener("hashchange", () => { if (S.profile) { render(); $("#main")?.fo
 
 async function start(session) {
   S.session = session;
-  if (!session) { S.profile = null; renderAuth(); return; }
+  // Tidy the address after coming back from Google or an emailed link
+  if (/(^|[#&?])(access_token|refresh_token|error_description|error)=/.test(location.hash + location.search)) {
+    history.replaceState(null, "", location.pathname + (session ? "#/overview" : ""));
+  }
+  if (!session) {
+    S.profile = null;
+    renderAuth("in", signInProblem ? `Google sign-in did not finish: ${signInProblem}. Try again, or use your email.` : "");
+    signInProblem = null;
+    return;
+  }
   app.innerHTML = `<p style="padding:24px">Loading your money</p>`;
   try { await loadAll(); render(); }
   catch (e) {

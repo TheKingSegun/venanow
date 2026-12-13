@@ -447,6 +447,11 @@ dialog[open] { animation: rise 160ms ease-out; }
 .ledger .t { color: var(--surface); text-align: right; }
 .auth-form { padding: clamp(28px, 6vw, 72px); display: flex; align-items: center; justify-content: center; }
 .auth-form form { width: 100%; max-width: 380px; display: flex; flex-direction: column; gap: 16px; }
+.google-box { display: flex; flex-direction: column; gap: 16px; }
+.google-box[hidden] { display: none; }
+.google-box .btn { width: 100%; }
+.or { display: flex; align-items: center; gap: 12px; color: var(--text-2); font-size: 0.875rem; margin: 0; }
+.or::before, .or::after { content: ""; flex: 1; border-top: 1px solid var(--rule); }
 @media (max-width: 860px) { .auth { grid-template-columns: 1fr; } .auth-story { gap: 20px; } .ledger { display: none; } }
 
 .empty { padding: 40px 20px; text-align: center; color: var(--text-2); background: var(--surface); border: 1px dashed var(--rule); border-radius: var(--radius-m); }
