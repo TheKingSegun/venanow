@@ -9,3 +9,7 @@ web/config.js
 
 # Netlify CLI state
 .netlify/
+
+# Reader libraries, copied from npm by web/vendor.sh
+web/node_modules/
+web/vendor/

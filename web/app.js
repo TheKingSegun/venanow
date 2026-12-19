@@ -1,11 +1,14 @@
 // app.js: VenaNow web app. Reads and edits data directly in Supabase under row
-// level security with the person's own sign-in; only statement reading goes to the API.
+// level security with the person's own sign-in. Statements are read in the browser
+// (reader/) and saved with one database call; nothing is uploaded to a server to be read.
 
 import {
   SPEND_GROUPS, GROUP_NAMES, monthOf, monthLabel, money, shortMoney, monthsIn, budgetFor, monthTotals,
   trend, flags, needsReview, hasSuggestion, learnedChanges, guessMatch, similarLines, unescapeRule, monthlyRent, fmtDate, planSkip,
 } from "./calc.js";
 import { lineChart, chartTable } from "./chart.js";
+import { adire } from "./adire.js";
+import { pace, healthScore, subscriptions } from "./insights.js";
 import {
   KINDS, DEFAULT_ASSUMPTIONS, holdingAt, portfolioAt, statementContributions, netWorthSeries, savingPattern,
   blendedReturn, project, rentOutflows, fxAt, addMonths,
@@ -17,7 +20,7 @@ const dlg = document.getElementById("dlg");
 
 if (!cfg.supabaseUrl || !cfg.supabaseKey || !window.supabase) {
   app.innerHTML = `<div class="empty" style="margin:24px"><h2>VenaNow is not set up yet</h2>
-    <p>Copy config.example.js to config.js and fill in the Supabase URL, publishable key and API address.</p></div>`;
+    <p>Copy config.example.js to config.js and fill in the Supabase URL and publishable key.</p></div>`;
   throw new Error("Missing config");
 }
 // A cancelled or failed Google sign-in comes back with the reason in the address
@@ -76,7 +79,7 @@ async function fetchAll(make) {
   }
 }
 
-const TX_COLS = "id,account_id,upload_id,tx_date,description,raw_description,amount,tx_type,balance,merchant,channel,envelope,envelope_source,envelope_confidence,reviewed_at,statement_line,learned_envelope,learned_confidence,learned_reason";
+const TX_COLS = "id,account_id,upload_id,tx_date,description,raw_description,amount,tx_type,balance,merchant,channel,envelope,envelope_source,envelope_confidence,reviewed_at,statement_line,learned_envelope,learned_confidence,learned_reason,is_recurring,recurring_group";
 
 async function loadTx() {
   S.tx = await fetchAll(() => sb.from("transactions").select(TX_COLS)
@@ -96,7 +99,7 @@ async function loadBudgets() {
   S.budgets = data;
 }
 async function loadRules() {
-  const { data, error } = await sb.from("envelope_rules").select("id,envelope,pattern,tx_type,priority,note,created_at").order("priority").order("created_at");
+  const { data, error } = await sb.from("envelope_rules").select("id,envelope,pattern,tx_type,priority,note,created_at,min_amount,max_amount").order("priority").order("created_at");
   if (error) throw error;
   S.rules = data;
 }
@@ -151,12 +154,12 @@ async function loadAll() {
 function renderAuth(mode = "in", note = "") {
   app.innerHTML = `
   <div class="auth">
-    <section class="auth-story">
-      <a class="brand" href="#"><b>VenaNow</b><span>money, read properly</span></a>
+    <section class="auth-story">${adire(6, 7, 120)}
+      <a class="brand" href="#">${logo()}<b>VenaNow</b></a>
       <div>
         <h1>Know where every naira went last month.</h1>
         <ul style="margin-top:28px">
-          <li>Upload your bank's PDF or snap a photo of a printed statement.</li>
+          <li>Add your bank's PDF or a photo of a printed statement. It is read on your phone, not on a server.</li>
           <li>Every line is sorted into a category you can change, once or for good.</li>
           <li>See spending month by month against the plan you set, rent included.</li>
         </ul>
@@ -245,6 +248,8 @@ const ICONS = {
   check: '<path d="M9 11l3 3 8-8M20 12v7a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h11"/>',
   target: '<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="4"/><circle cx="12" cy="12" r=".5"/>',
   gear: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 0 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 0 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 0 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 0 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>',
+  lock: '<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>',
+  alert: '<path d="M12 9v4M12 17h.01M10.3 3.9L2.4 18a2 2 0 0 0 1.7 3h15.8a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/>',
   dots: '<circle cx="5" cy="12" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="19" cy="12" r="1.2"/>',
   up: '<path d="M7 14l5-5 5 5"/>', down: '<path d="M7 10l5 5 5-5"/>',
 };
@@ -368,8 +373,8 @@ function netWorth() {
 // ── Home ───────────────────────────────────────────────────────────────────
 function overview(main) {
   if (!S.months.length) {
-    main.innerHTML = `<section class="band"><div class="band-top"><h1>Welcome to VenaNow</h1></div>
-      <p class="band-lead">Add a bank statement and VenaNow sorts every line, shows where the money went and flags what needs attention.</p>
+    main.innerHTML = `<section class="band">${adire()}<div class="band-top"><h1>Welcome to VenaNow</h1></div>
+      <p class="band-lead">Add a bank statement. VenaNow reads it on this device, sorts every line into a category, shows where the money went and flags what needs attention.</p>
       <p style="margin-top:20px"><a class="btn on-band" href="#/upload">Add your first statement</a></p></section>`;
     return;
   }
@@ -386,24 +391,37 @@ function overview(main) {
   const diff = m.plan - m.spent;
   const pct = m.plan > 0 ? Math.min(100, (m.spent / m.plan) * 100) : 0;
   const savedRate = m.income > 0 ? Math.round((m.saved / m.income) * 100) : null;
+  const pc = pace(S.tx, S.env, S.budgets, S.month, skip, S.months);
+  const upTo = S.months.slice(0, S.months.indexOf(S.month) + 1);
+  const hs = healthScore(S.tx, S.env, S.budgets, upTo, skip, nw.now.value);
+  const subs = subscriptions(S.tx, S.env);
 
   main.innerHTML = `
-    <section class="band">
+    <section class="band">${adire()}
       <div class="band-top">
         <h1 class="sr-only">Home</h1>
         ${monthSelect()}
         <a class="btn on-band ghost hide-m" href="#/upload">${icon("plus")}Add statement</a>
       </div>
       ${!S.settings.onboarded ? `<p class="band-note">Set your pay, rent and name as printed on statements so the plan and categories are right. <a href="#/settings">Open settings</a></p>` : ""}
-      <div class="stats">
-        <div class="stat stat-main">
-          <p class="stat-label">Spent in ${monthLabel(S.month).split(" ")[0]}</p>
-          <p class="stat-num">${f(m.spent)}</p>
-          ${m.plan > 0 ? `<div class="plan-meter" role="img" aria-label="${Math.round((m.spent / m.plan) * 100)}% of the ${f(m.plan)} plan">
-              <span style="width:${pct}%" class="${diff < 0 ? "over" : ""}"></span></div>
-            <p class="stat-sub">${diff >= 0 ? `${f(diff)} left of ${fs(m.plan)} plan` : `<b>${icon("up", "di")}${f(-diff)} over</b> the ${fs(m.plan)} plan`}</p>`
-          : `<p class="stat-sub"><a href="#/budgets">Set a monthly plan</a></p>`}
+      <div class="hero-grid">
+        <div class="month-fig">
+          <p class="stat-label">Spent in ${monthLabel(S.month).split(" ")[0]}${pc.complete ? "" : `, to ${ordinal(pc.covered)}`}</p>
+          <p class="big">${bigMoney(m.spent)}</p>
+          ${paceBlock(pc)}
         </div>
+        ${hs ? `<a class="score" href="#health" aria-label="Money health ${hs.score} out of 100, ${hs.grade}">
+          <svg viewBox="0 0 120 120" aria-hidden="true">
+            <circle class="ring-bg" cx="60" cy="60" r="52" fill="none" stroke-width="8"/>
+            <circle class="ring" cx="60" cy="60" r="52" fill="none" stroke-width="8" stroke-linecap="round"
+              stroke-dasharray="${(2 * Math.PI * 52).toFixed(1)}" stroke-dashoffset="${(2 * Math.PI * 52 * (1 - hs.score / 100)).toFixed(1)}" transform="rotate(-90 60 60)"/>
+            <text class="score-num" x="60" y="66" text-anchor="middle">${hs.score}</text>
+            <text class="score-of" x="60" y="86" text-anchor="middle">of 100</text>
+          </svg>
+          <p class="score-label"><b>${hs.grade}</b>Money health, last ${hs.months} month${hs.months === 1 ? "" : "s"}</p>
+        </a>` : ""}
+      </div>
+      <div class="stats">
         <div class="stat">
           <p class="stat-label">Money in</p><p class="stat-num">${fs(m.income)}</p>
           ${delta(m.income, prev?.income)}
@@ -453,6 +471,21 @@ function overview(main) {
         ${whereItWent(m, skip)}
       </section>
     </div>
+    <div class="grid-2">
+      ${hs ? `<section class="panel" id="health" aria-labelledby="health-h">
+        <div class="panel-head"><h2 id="health-h">Money health: ${hs.score}</h2><span class="muted small">Last ${hs.months} month${hs.months === 1 ? "" : "s"} of statements</span></div>
+        <ul class="parts">${hs.parts.map((p) => `<li class="part">
+          <h3>${esc(p.label)}</h3><span class="pts">${p.pts}<small> of ${p.max}</small></span>
+          <span class="seg-track" aria-hidden="true"><i style="width:${(p.pts / p.max) * 100}%"></i></span>
+          <p><span>${esc(p.value)}.</span> ${esc(p.tip)}</p></li>`).join("")}</ul>
+      </section>` : ""}
+      <section class="panel" aria-labelledby="subs-h">
+        <div class="panel-head"><h2 id="subs-h">Repeat payments</h2><span class="muted small">${subs.length ? `About ${fs(subs.reduce((t, x) => t + x.amount, 0))} a cycle` : ""}</span></div>
+        ${subs.length ? `<ul class="subs">${subs.slice(0, 8).map((x) => `<li><b>${esc(x.name)}</b><span class="fig">${f(x.amount)}</span>
+          <span class="sub">${x.count} payment${x.count === 1 ? "" : "s"}, last on ${fmtDate(x.last)}${S.env[x.envelope] ? `, ${esc(S.env[x.envelope].name)}` : ""}</span></li>`).join("")}</ul>`
+          : `<p class="muted">Subscriptions and standing payments show here once a statement has two of the same payment a regular gap apart.</p>`}
+      </section>
+    </div>
     ${goalsBlock()}`;
 
   bindMonth();
@@ -460,6 +493,35 @@ function overview(main) {
   $("#trend-table").addEventListener("click", () => { S.showTable = !S.showTable; render(); });
   $("#more-flags")?.addEventListener("click", (e) => { $$("#flag-list [hidden]").forEach((li) => li.hidden = false); e.target.remove(); });
   drawTrend();
+}
+
+const ordinal = (n) => n + (n % 10 === 1 && n !== 11 ? "st" : n % 10 === 2 && n !== 12 ? "nd" : n % 10 === 3 && n !== 13 ? "rd" : "th");
+// The headline figure: currency sign set small and raised, digits in Fraunces
+function bigMoney(v) {
+  const t = f(v), i = t.search(/\d/);
+  return `<span class="cur">${esc(t.slice(0, i).replace("-", ""))}</span>${t.startsWith("-") ? "-" : ""}${esc(t.slice(i))}`;
+}
+function paceBlock(pc) {
+  const plan = pc.plan, scale = Math.max(plan, pc.projected || 0, pc.spent) * 1.04 || 1;
+  const w = (x) => `${Math.min(100, (x / scale) * 100).toFixed(2)}%`;
+  const ahead = !pc.complete && pc.projected > pc.spent;
+  const over = plan > 0 && pc.spent > plan;
+  let words;
+  if (!plan) words = pc.complete ? `No plan set for this month. <a href="#/budgets">Set monthly targets</a> to see the pace.`
+    : `On course for about <b class="warn">${fs(pc.projected)}</b> by month end. <a href="#/budgets">Set a plan</a> to compare.`;
+  else if (pc.complete) words = over ? `<b class="bad">${f(pc.spent - plan)} over</b> the ${fs(plan)} plan.` : `<b>${f(plan - pc.spent)} under</b> the ${fs(plan)} plan.`;
+  else {
+    const gap = pc.projected - plan;
+    words = `At this pace about <b class="${gap > 0 ? "bad" : "warn"}">${fs(pc.projected)}</b> by the ${ordinal(pc.total)}, ${gap > 0 ? `<b class="bad">${fs(gap)} over</b>` : `${fs(-gap)} under`} the ${fs(plan)} plan.`
+      + (pc.upcoming > 0 ? ` That counts ${fs(pc.upcoming)} of repeat payments that usually land later.` : "");
+  }
+  return `<div class="pace">
+    <div class="pace-track" role="img" aria-label="${esc(words.replace(/<[^>]+>/g, ""))}">
+      ${ahead ? `<span class="ahead" style="left:${w(pc.spent)};width:calc(${w(pc.projected)} - ${w(pc.spent)})"></span>` : ""}
+      <span class="so-far ${over ? "over" : ""}" style="width:${w(pc.spent)}"></span>
+      ${plan ? `<span class="plan-tick" style="left:calc(${w(plan)} - 1px)"></span>` : ""}
+    </div>
+    <p class="pace-words">${words}</p></div>`;
 }
 
 function whereItWent(m, skip) {
@@ -582,14 +644,14 @@ function invest(main) {
   const byKind = Object.keys(KINDS).map((k) => ({ k, v: now.rows.filter((r) => r.h.kind === k).reduce((s, r) => s + r.value, 0) })).filter((x) => x.v > 0);
 
   main.innerHTML = `
-    <section class="band">
+    <section class="band">${adire()}
       <div class="band-top"><h1>Investments</h1>
         <div class="band-actions">
           <button type="button" class="btn on-band ghost" id="inv-scan">Update from a screenshot</button>
           <button type="button" class="btn on-band" id="inv-add">${icon("plus")}Add holding</button>
         </div>
       </div>
-      <div class="stats">
+      <div class="stats stats-4">
         <div class="stat stat-main"><p class="stat-label">Net worth today</p><p class="stat-num">${f(last.total)}</p>
           ${delta(last.total, prevNw?.total)}
           <p class="stat-sub">${fs(last.cash)} cash in your accounts and ${fs(now.value)} invested</p></div>
@@ -705,17 +767,24 @@ async function saveSettings(patch) {
 }
 
 async function refreshPrices() {
-  if (!cfg.apiUrl) { toast("Live prices need the VenaNow server."); return; }
   toast("Getting the latest prices");
   try {
-    const { data: { session } } = await sb.auth.getSession();
-    const r = await fetch(cfg.apiUrl.replace(/\/$/, "") + "/api/market/refresh", { method: "POST", headers: { Authorization: "Bearer " + session.access_token } });
-    const body = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(body.detail || "Could not get prices.");
+    const { data, error } = await sb.functions.invoke("venanow", { body: { action: "market" } });
+    if (error) throw new Error((await error.context?.json?.().catch(() => null))?.error || error.message);
     await loadInvest();
-    toast(`Prices updated: ${body.quotes || 0} share price${body.quotes === 1 ? "" : "s"}${body.fx ? " and the dollar rate" : ""}.`);
+    toast(data.note || `Prices updated: ${data.quotes || 0} share price${data.quotes === 1 ? "" : "s"}${data.fx ? " and the dollar rate" : ""}.`);
     render();
   } catch (e) { toast(errText(e)); }
+}
+
+// A screenshot, shrunk to 2000px and sent as JPEG text
+async function jpegBase64(file) {
+  const bmp = await createImageBitmap(file, { imageOrientation: "from-image" });
+  const k = Math.min(1, 2000 / Math.max(bmp.width, bmp.height));
+  const c = document.createElement("canvas");
+  c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k);
+  c.getContext("2d").drawImage(bmp, 0, 0, c.width, c.height);
+  return c.toDataURL("image/jpeg", 0.88).split(",")[1];
 }
 
 // Add a holding: the fields follow the kind
@@ -837,11 +906,8 @@ function openScan() {
     const out = $("#scan-out");
     out.innerHTML = `<p role="status">Reading ${esc(file.name)}</p><div class="progress"><i></i></div>`;
     try {
-      const { data: { session } } = await sb.auth.getSession();
-      const fd = new FormData(); fd.append("file", file);
-      const r = await fetch(cfg.apiUrl.replace(/\/$/, "") + "/api/investments/scan", { method: "POST", headers: { Authorization: "Bearer " + session.access_token }, body: fd });
-      const body = await r.json().catch(() => ({}));
-      if (!r.ok) throw new Error(body.detail || "Could not read the screenshot.");
+      const { data: body, error } = await sb.functions.invoke("venanow", { body: { action: "scan", image: await jpegBase64(file) } });
+      if (error) throw new Error((await error.context?.json?.().catch(() => null))?.error || "Could not read the screenshot.");
       const items = body.items || [];
       if (!items.length) { out.innerHTML = `<p class="err">No balances found. Try a screenshot that shows each holding's value.</p>`; return; }
       out.innerHTML = `<form id="scan-form"><p class="small muted">${esc(body.note || "Check each value, pick the holding it belongs to, then save.")}</p>
@@ -1134,22 +1200,27 @@ function budgets(main) {
 }
 
 // ── Upload ─────────────────────────────────────────────────────────────────
+// The statement is read here, in the browser: the file never leaves the device. Only the
+// lines the person chooses to save go to the database, in one call (save_statement).
 let activeJob = null;
+let readerMod = null;
+const READ_STEPS = ["Opening the file", "Reading the lines", "Sorting every line", "Checking the totals"];
+
 function upload(main) {
   main.innerHTML = `
     <div class="topbar"><h1>Add a statement</h1></div>
-    <div class="drop" id="drop">
-      <h2>Drop a statement here</h2>
-      <p>PDF, CSV or Excel straight from your bank reads best. A clear photo or scan of a printed statement works too; flatten the page and fill the frame.</p>
+    <div class="drop ${activeJob && activeJob.state !== "failed" ? "compact" : ""}" id="drop">
+      <h2>${activeJob && activeJob.state !== "failed" ? "Add another statement" : "Drop a statement here"}</h2>
+      <p>PDF, CSV or Excel straight from your bank reads best. A clear photo of a printed statement works too: flat on a table, in good light, the page filling the frame.</p>
       <div class="btns">
         <label class="btn">Choose a file<input type="file" id="file" class="sr-only" accept=".pdf,.csv,.xls,.xlsx,.jpg,.jpeg,.png,.webp,application/pdf,image/*"></label>
         <label class="btn ghost">Take a photo<input type="file" id="cam" class="sr-only" accept="image/*" capture="environment"></label>
       </div>
-      <p class="small muted">Up to 15 MB. The file is deleted once it is read; only the lines are kept.</p>
+      <p class="private-note">${icon("lock")}Read on this device. Nothing is saved until you check it and press Save.</p>
     </div>
     <div id="job"></div>
     <section class="section"><h2>Your statements</h2>
-      ${S.uploads.length ? `<div class="table-wrap" style="margin-top:10px"><table>
+      ${S.uploads.length ? `<div class="table-wrap" style="margin-top:12px"><table>
         <thead><tr><th>File</th><th>Period</th><th class="num">Lines</th><th>Totals check</th></tr></thead>
         <tbody>${S.uploads.map((u) => `<tr>
           <td>${esc(u.filename)}<span class="sub">${esc(u.bank_detected || "")}, added ${fmtDate(u.created_at)}</span></td>
@@ -1158,7 +1229,7 @@ function upload(main) {
           <td>${u.reconciled === true ? `<span class="status-pill ok">✓ Matches the bank's totals</span>`
                : u.reconciled === false ? `<span class="status-pill warn">! Does not match: out ${f(u.parsed_debit)} read, ${f(u.stated_debit)} printed</span>`
                : `<span class="muted small">No totals printed to check</span>`}</td></tr>`).join("")}</tbody></table></div>`
-      : `<p class="muted" style="margin-top:8px">No statements yet.</p>`}
+      : `<p class="muted" style="margin-top:8px">No statements yet. Your first one sets up the months on Home.</p>`}
     </section>`;
   const drop = $("#drop");
   const pick = (file) => file && send(file);
@@ -1173,58 +1244,108 @@ function upload(main) {
 function showJob(j) {
   const box = $("#job");
   if (!box) return;
-  if (j.state === "working") {
-    box.innerHTML = `<div class="job" role="status"><strong>${esc(j.message)}</strong><p class="small muted">${esc(j.file)}. You can leave this page; the statement is saved when reading finishes.</p><div class="progress"><i></i></div></div>`;
-  } else if (j.state === "done") {
-    const r = j.result;
-    box.innerHTML = `<div class="job ok" role="status"><strong>Read ${r.tx_count} lines from ${esc(j.file)}</strong>
-      <ul>
-        <li>${r.inserted} new line${r.inserted === 1 ? "" : "s"} saved${r.duplicates ? `, ${r.duplicates} already here and skipped` : ""}.</li>
-        ${r.reconciled === true ? "<li>The lines add up to the bank's printed totals.</li>" : r.reconciled === false ? "<li>The lines do not add up to the bank's printed totals. Some lines may be missing; check the statement.</li>" : ""}
-        ${r.scan_method && r.scan_method !== "text" ? `<li>Read from a ${r.scan_method.startsWith("claude") ? "photo with AI help" : "scan"}. Check amounts against the paper.</li>` : ""}
-        ${(r.warnings || []).map((w) => `<li>${esc(w)}</li>`).join("")}
-      </ul>
-      <div class="form-actions">${r.needs_review ? `<a class="btn" href="#/review">Review ${r.needs_review} line${r.needs_review === 1 ? "" : "s"}</a>` : ""}<a class="btn ghost" href="#/overview">See the overview</a></div></div>`;
+  if (j.state === "reading" || j.state === "saving") {
+    const at = j.state === "saving" ? READ_STEPS.length : j.step;
+    box.innerHTML = `<div class="job" role="status"><strong>${esc(j.state === "saving" ? "Saving the lines" : j.message)}</strong>
+      <p class="small muted">${esc(j.file)}</p>
+      <ol class="steps">${READ_STEPS.map((x, i) => `<li class="${i < at ? "done" : i === at ? "now" : ""}">${x}</li>`).join("")}
+      ${j.state === "saving" ? `<li class="now">Saving to your account</li>` : ""}</ol></div>`;
+  } else if (j.state === "preview") box.innerHTML = previewCard(j);
+  else if (j.state === "done") {
+    const r = j.saved;
+    box.innerHTML = `<div class="job ok" role="status"><strong>Saved ${r.inserted} line${r.inserted === 1 ? "" : "s"} from ${esc(j.file)}</strong>
+      <ul>${r.duplicates ? `<li>${r.duplicates} line${r.duplicates === 1 ? " was" : "s were"} already here and skipped.</li>` : ""}
+        ${r.inserted === 0 ? "<li>Every line in this statement was already saved, so nothing changed.</li>" : ""}</ul>
+      <div class="form-actions">${r.review ? `<a class="btn" href="#/review">Review ${r.review} line${r.review === 1 ? "" : "s"}</a>` : ""}<a class="btn ghost" href="#/overview">See Home</a></div></div>`;
   } else {
     box.innerHTML = `<div class="job fail" role="alert"><strong>Could not read ${esc(j.file)}</strong><p class="small" style="margin-top:6px">${esc(j.message)}</p></div>`;
   }
+  $("#pv-save")?.addEventListener("click", saveRead);
+  $("#pv-drop")?.addEventListener("click", () => { activeJob = null; showJob({ state: "none" }); $("#job").innerHTML = ""; });
+}
+
+function previewCard(j) {
+  const r = j.result, rec = r.reconciliation, meta = r.statement_meta;
+  const byEnv = {};
+  for (const t of r.transactions) if (t.tx_type === "debit") byEnv[t.envelope] = (byEnv[t.envelope] || 0) + t.amount;
+  const top = Object.entries(byEnv).sort((a, b) => b[1] - a[1]).slice(0, 5);
+  const lines = [...r.transactions].sort((a, b) => a.line_no - b.line_no);
+  const envName = (slug) => S.env[slug]?.name || slug;
+  return `<div class="preview" aria-labelledby="pv-h">
+    <div class="preview-head"><div><h2 id="pv-h">${r.tx_count} lines read</h2>
+      <p class="meta">${esc(j.file)}${r.bank_detected ? `, ${esc(r.bank_detected)}` : ""}${meta.account_number ? `, account ending ${esc(String(meta.account_number).slice(-4))}` : ""}. ${fmtDate(r.period_start)} to ${fmtDate(r.period_end)}.</p></div>
+      <div class="form-actions" style="margin:0"><button type="button" class="btn ghost" id="pv-drop">Discard</button><button type="button" class="btn" id="pv-save">Save ${r.tx_count} lines</button></div></div>
+    <div class="pv-figs">
+      <div><span class="l">Money out</span><span class="fig">${f(rec.parsed_debit)}</span></div>
+      <div><span class="l">Money in</span><span class="fig">${f(rec.parsed_credit)}</span></div>
+      <div><span class="l">To check after saving</span><span class="fig">${r.needs_review}</span></div>
+    </div>
+    ${rec.matches === true ? `<div class="check ok">${icon("check")}<p><b>Adds up.</b> Money in and out match the totals the bank printed, so no line was missed or counted twice.</p></div>`
+      : rec.matches === false ? `<div class="check warn">${icon("alert")}<p><b>Does not add up.</b> Read ${f(rec.parsed_debit)} out and ${f(rec.parsed_credit)} in; the bank printed ${f(rec.stated_debit)} and ${f(rec.stated_credit)}. Compare a few lines below with the statement before saving.</p></div>`
+      : `<div class="check warn">${icon("alert")}<p><b>No printed totals to check against.</b> Glance over the lines below before saving.</p></div>`}
+    ${(r.warnings || []).filter((w) => !/do not add up/.test(w)).map((w) => `<p class="small muted" style="margin-top:8px">${esc(w)}</p>`).join("")}
+    ${top.length ? `<h3 style="margin-top:20px">Biggest categories</h3><ul class="subs" style="margin-top:8px">${top.map(([e, v]) => `<li><b>${esc(envName(e))}</b><span class="fig">${f(v)}</span></li>`).join("")}</ul>` : ""}
+    <details class="pv-lines"><summary>See every line</summary>
+      <div class="table-wrap" style="margin-top:10px"><table><thead><tr><th>Date</th><th>Narration</th><th>Category</th><th class="num">Amount</th></tr></thead>
+      <tbody>${lines.map((t) => `<tr><td>${fmtDate(t.tx_date)}</td><td><span class="desc">${esc(t.description)}</span></td>
+        <td>${esc(envName(t.envelope))}${t.envelope_confidence < 0.6 ? ` <span class="sub">to check</span>` : ""}</td>
+        <td class="num ${t.tx_type === "credit" ? "money-in" : "money-out"}">${t.tx_type === "credit" ? "+" : ""}${f(t.amount)}</td></tr>`).join("")}</tbody></table></div>
+    </details></div>`;
 }
 
 async function send(file) {
-  if (!cfg.apiUrl) { toast("The statement reader is not set up. Add apiUrl to config.js."); return; }
-  if (file.size > 15 * 1024 * 1024) { toast("That file is over 15 MB. Export a shorter period or a smaller photo."); return; }
-  activeJob = { state: "working", file: file.name, message: "Uploading" };
+  if (file.size > 25 * 1024 * 1024) { toast("That file is over 25 MB. Export a shorter period or a smaller photo."); return; }
+  activeJob = { state: "reading", file: file.name, message: READ_STEPS[0], step: 0 };
   showJob(activeJob);
+  const onProgress = (msg) => {
+    if (!activeJob || activeJob.state !== "reading") return;
+    const i = /sorting/i.test(msg) ? 2 : /reading the lines|reading the (photo|pages)|ocr/i.test(msg) ? 1 : 0;
+    activeJob.step = Math.max(activeJob.step, i); activeJob.message = msg; showJob(activeJob);
+  };
   try {
-    const { data: { session } } = await sb.auth.getSession();
-    const fd = new FormData();
-    fd.append("file", file);
-    const res = await fetch(cfg.apiUrl.replace(/\/$/, "") + "/api/statements/upload", {
-      method: "POST", headers: { Authorization: "Bearer " + session.access_token }, body: fd,
-    });
-    const body = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(body.detail || `Upload failed (${res.status}).`);
-    activeJob.message = "Reading your statement";
-    showJob(activeJob);
-    const started = Date.now();
-    for (;;) {
-      await new Promise((r) => setTimeout(r, 2000));
-      const { data: { session: s2 } } = await sb.auth.getSession();
-      const jr = await fetch(cfg.apiUrl.replace(/\/$/, "") + "/api/jobs/" + body.job_id, { headers: { Authorization: "Bearer " + s2.access_token } });
-      const job = await jr.json().catch(() => ({}));
-      if (!jr.ok) throw new Error(job.detail || "Lost track of the upload. Check Your statements below in a minute.");
-      if (job.status === "complete") { activeJob = { state: "done", file: file.name, result: job.result }; break; }
-      if (job.status === "failed") throw new Error(job.error || "Reading failed.");
-      if (Date.now() - started > 4 * 60 * 1000) throw new Error("Reading is taking longer than expected. Check Your statements below in a few minutes.");
-      if (Date.now() - started > 20000) { activeJob.message = "Still reading. Scans and photos take longer"; showJob(activeJob); }
+    if (!readerMod) {
+      const [p, b] = await Promise.all([import("./reader/pipeline.js"), import("./reader/browser.js")]);
+      readerMod = { readStatement: p.readStatement, libs: b.browserLibs };
     }
+    const groups = Object.fromEntries(S.envList.filter((e) => e.owner_id).map((e) => [e.slug, e.grp]));
+    const result = await readerMod.readStatement(file, readerMod.libs, { settings: S.settings, rules: S.rules, groups }, onProgress);
+    activeJob = { state: "preview", file: file.name, size: file.size, ext: (file.name.split(".").pop() || "").toLowerCase(), result };
+  } catch (e) {
+    console.error(e);
+    activeJob = { state: "failed", file: file.name, message: e?.message || "Reading failed. Try the file again." };
+  }
+  if (route().name === "upload") showJob(activeJob);
+  else toast(activeJob.state === "preview" ? `Read ${activeJob.result.tx_count} lines from ${file.name}. Open Add statement to save them.` : `Could not read ${file.name}.`);
+}
+
+async function saveRead() {
+  const j = activeJob;
+  if (!j || j.state !== "preview") return;
+  const r = j.result, meta = r.statement_meta, rec = r.reconciliation;
+  const keep = ["tx_date", "value_date", "description", "raw_desc", "amount", "tx_type", "balance", "reference", "channel", "merchant", "bank",
+    "category", "confidence", "classified_by", "is_recurring", "recurring_group", "fingerprint", "envelope", "envelope_source", "envelope_confidence", "line_no"];
+  const payload = {
+    file_name: j.file, file_type: j.ext || "pdf", size_kb: Math.round(j.size / 1024), bank: r.bank_detected,
+    account_number: meta.account_number, account_name: meta.account_name, period_start: r.period_start, period_end: r.period_end,
+    stated_debit: rec.stated_debit, stated_credit: rec.stated_credit, parsed_debit: rec.parsed_debit, parsed_credit: rec.parsed_credit,
+    opening_balance: meta.opening_balance, closing_balance: meta.closing_balance, reconciled: rec.matches,
+    rows: r.transactions.map((t) => Object.fromEntries(keep.map((k) => [k, t[k] ?? null]))),
+  };
+  activeJob = { ...j, state: "saving" }; showJob(activeJob);
+  try {
+    const { data, error } = await sb.rpc("save_statement", { p: payload });
+    if (error) throw error;
+    // a statement whose every line was already saved leaves no record behind
+    if (data.inserted === 0) await sb.from("statement_uploads").delete().eq("id", data.upload_id);
     await Promise.all([loadTx(), loadUploads(), loadAccounts()]);
     S.month = S.months[S.months.length - 1] || S.month;
+    const review = S.tx.filter((t) => t.upload_id === data.upload_id && needsReview(t)).length;
+    activeJob = { state: "done", file: j.file, saved: { ...data, review } };
   } catch (e) {
-    activeJob = { state: "failed", file: file.name, message: /Failed to fetch/.test(e.message)
-      ? "Could not reach the statement reader. It may be waking up; try again in a minute." : errText(e) };
+    activeJob = { ...j, state: "preview" };
+    toast(errText(e));
   }
-  if (route().name === "upload") render(); else toast(activeJob.state === "done" ? `Read ${activeJob.result.tx_count} lines from ${file.name}.` : `Could not read ${file.name}.`);
+  if (route().name === "upload") render();
 }
 
 // ── Settings ───────────────────────────────────────────────────────────────

@@ -1,0 +1,11 @@
+{
+  "name": "venanow-web",
+  "private": true,
+  "description": "VenaNow web app. No bundler: these packages are copied into vendor/ by vendor.sh.",
+  "dependencies": {
+    "@tesseract.js-data/eng": "1.0.0",
+    "pdfjs-dist": "4.10.38",
+    "tesseract.js": "5.1.1",
+    "xlsx": "0.18.5"
+  }
+}

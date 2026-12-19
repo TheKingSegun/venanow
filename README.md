@@ -4,7 +4,7 @@
 
 Many people in Lagos earn into one account and spend through three: a salary account at GTBank, OPay for daily POS, Kuda for transfers. No single app sees all of them. The statements do, but every bank exports a different layout, PDF tables break across pages, and a line like `POS - BARCELOS LEKKI PHASE 1` means nothing to a budgeting tool built around card merchant codes from another country.
 
-VenaNow reads the statement itself. Upload a PDF, CSV or Excel export, or take a photo of a printed statement, and it returns categorised transactions sorted into budget envelopes and a check against the bank's own printed totals. The web app then shows spending month by month against a plan you set, flags what needs attention, and lets you change any line's category once or for every similar line from then on.
+VenaNow reads the statement itself, on the person's own phone or laptop. Add a PDF, CSV or Excel export, or take a photo of a printed statement, and the browser returns categorised transactions sorted into budget envelopes and a check against the bank's own printed totals. The file never leaves the device; only the lines the person checks and saves go to the database. The web app then shows spending month by month against a plan you set, flags what needs attention, and lets you change any line's category once or for every similar line from then on.
 
 ![VenaNow pipeline output on a sample GTBank statement](docs/screenshots/pipeline-output.png)
 
@@ -13,6 +13,25 @@ VenaNow reads the statement itself. Upload a PDF, CSV or Excel export, or take a
 ---
 
 ## How it works
+
+### Reading happens in the browser
+
+The statement reader started as a Python pipeline behind a FastAPI server. Hosting that server cost a cold start of about a minute on a free plan, and it meant every statement travelled to a server to be read. The reader now runs in the web app (`web/reader/`), stage for stage the same as the Python one:
+
+| Stage | Browser (`web/reader/`) | Python (`pipeline/`) |
+|---|---|---|
+| CSV and Excel | own CSV parser, SheetJS for Excel | pandas, openpyxl |
+| Text PDFs | pdf.js text with positions; columns from the gaps between text, rows from spacing | pdfplumber tables from the drawn grid |
+| Scans and photos | Tesseract.js, then the same line grammar | Tesseract, then Claude vision |
+| Categories, envelopes, repeat payments | ports of the same rules | `classifier.py`, `envelopes.py`, `recurring.py` |
+
+Parity is tested, not assumed. `tests/web/reader.test.mjs` runs both readers on the same files and compares every line: dates, amounts, direction, balance, category, envelope and repeat-payment flags, and the SHA-256 fingerprints, so a statement loaded by the Python loader and later added in the app is recognised as the same lines. On the 236 real First Bank lines in the database, the browser's categories and envelopes match the Python pipeline on all 236.
+
+PDF tables were the hard part. pdfplumber finds cells from the lines drawn around them; pdf.js only gives words and where they sit. Header words are often narrower than their columns, so column edges come from the vertical gaps in the text instead, and a number with no header above it is placed by its right edge, since bank figures are right aligned. Wrapped narrations sit either below their date or centred around it depending on the bank; lines are grouped into rows by spacing (lines of one cell sit closer together than rows do), which handles both. Two generated First Bank layouts, top aligned and centred, across three pages with repeated headers, both reconcile to the printed totals and match the Python output line for line. Whichever of two readers adds up to the printed totals, or chains its running balance best, is kept.
+
+Saving is one database call, `save_statement` (migration 009), which stores the upload, its account and its lines in one transaction under the caller's own row level security, and skips lines already saved: same fingerprint, or same account, date, amount, direction and running balance.
+
+### The Python pipeline
 
 ```
 statement (PDF / CSV / Excel / scan / photo)
@@ -102,19 +121,21 @@ Stated plainly, so nobody has to guess what is finished:
 
 | Area | Status |
 |---|---|
-| Web app: sign-in, upload and photo, review, recategorise, trend lines, flags, budgets, settings | Deployed on Netlify against the live database; uploads wait for the API on Render |
+| Web app: sign-in, reading statements, review, recategorise, trend lines, flags, budgets, settings, money health, month pace | Deployed on Netlify against the live database. Statements are read in the browser; no API server is needed |
+| Browser reader | CSV, Excel, text PDFs and photos. Matches the Python pipeline on every field for the GTBank and First Bank samples and two generated First Bank PDFs (34 web tests). Not yet tried on a real First Bank PDF in the browser |
 | Learning categories from answers | Working in the database (migration 007); 15 tests against PostgreSQL, checked on real statements |
 | Scanned PDFs and photos | Tesseract reads clean scans; a synthetic photo of a real statement reconciled 118 of 118 lines. Harsh photos need the Claude fallback, which needs `ANTHROPIC_API_KEY` |
-| Statement upload, background processing, job status | Working; the job store is in memory, so run one API instance |
+| Python API (`api/`) | Optional now. Still runs for scripted loading and as a reference; the web app no longer calls it |
+| Live prices and investment screenshots | Supabase Edge Function `venanow` (`supabase/functions/venanow`). The dollar rate works with no key; NGX prices need `NGX_PRICE_URL`, screenshots need `ANTHROPIC_API_KEY`, both set as function secrets |
 | First Bank PDFs and CSVs, budget envelopes, reconciliation against stated totals | Working, tested on two months of real statements |
 | Live budget dashboard over the database | Working; reads Supabase directly, not through the API |
-| Health score, forecaster, recommender engines | Built and tested, not yet wired to the database |
+| Money health and month pace | In the web app (`web/insights.js`): a 0 to 100 score from saving rate, sticking to plan, safety buffer, debt load and wants share, each part explained; and a month-end projection from everyday spending plus repeat payments still to land |
 | Old `/dashboard`, `/recommendations`, `/health-score` endpoints | Unmounted: they took a user id without checking who was asking |
-| Cash flow forecaster | Gives wrong results on the sample: it projects a positive month-end balance of about ₦935k while expenses exceed income and the balance is already negative. Needs fixing before it is shown to users |
+| Python cash flow forecaster | Replaced in the app. It extrapolated the running balance as a straight line and so projected a positive month end while spending exceeded income. The app's pace works on spending instead, with a test that spending more than income can never score a good saving rate |
 | ML classifier | Built, but no trained model ships, so classification runs on rules alone |
 | Coverage | About 1 in 4 sample transactions still land in miscellaneous (51 of 211 on GTBank, 6 of 24 on OPay). On real First Bank statements the broad categories leave 44% of debits as miscellaneous, almost all of it bank charges, which have no broad category; the envelope stage files every one of them, and only 46 of 236 lines (19%) need review, mostly unnamed transfers. |
 | Data | Sample statements are synthetic (`sample_data/generate_sample.py`, seed 42). Not yet validated on real statements at volume. |
-| Before production | Amounts are floats inside pandas and should move to exact decimals. Transaction fingerprints are unique across all users, so a joint account uploaded by two people would only be stored once. Supabase's free tier pauses after a week without use. |
+| Before production | Amounts are floats inside pandas and should move to exact decimals. Transaction fingerprints are unique across all users, so a joint account uploaded by two people would only be stored once; moving the constraint to (user, fingerprint) is ready but not applied, because it drops the existing constraint. Supabase's free tier pauses after a week without use. |
 
 ---
 
@@ -126,7 +147,7 @@ cp .env.example .env
 docker-compose up -d db
 uvicorn api.main:app --reload --port 8000
 python -m pytest tests -q
-node --test tests/web/*.mjs
+node --test tests/web/*.mjs     # PDF parity tests also need pdfjs-dist: cd web && npm install
 # the learning tests need a throwaway PostgreSQL; they are skipped without it
 VENANOW_TEST_PG="host=localhost port=5432 user=postgres" python -m pytest tests/test_learning_sql.py -q
 ```
@@ -145,11 +166,11 @@ The upload endpoint requires a Supabase login token (the user ID comes from the 
 
 ## Deploy
 
-**API (Render).** `render.yaml` is a blueprint: Docker with Tesseract installed, a health check on `/api/ping`. Set `SUPABASE_SERVICE_KEY`, `SUPABASE_JWT_SECRET` (or leave it unset to verify tokens with the project's JWKS), `ALLOWED_ORIGINS` to the web app's address, and optionally `ANTHROPIC_API_KEY` for the photo fallback. The free plan sleeps when idle, so the first upload after a quiet spell takes about a minute.
+**Server jobs (Supabase Edge Function).** `supabase/functions/venanow` refreshes the dollar rate and NGX prices and reads investment screenshots. Optional secrets: `NGX_PRICE_URL` (with `{symbol}` in it) and `NGX_PRICE_KEY` for share prices, `ANTHROPIC_API_KEY` for screenshots. Until they are set, shares are valued at cost and screenshots ask for values by hand.
 
-**Live prices.** The dollar rate comes from open.er-api.com with no key. NGX share prices need a market data provider: set `NGX_PRICE_URL` (with `{symbol}` in it) and `NGX_PRICE_KEY` on the API; until then shares are valued at cost. Reading investment screenshots needs `ANTHROPIC_API_KEY`.
+**Python API (optional).** `render.yaml` still deploys the FastAPI server if you want it, for example to load statements from a script. The web app does not need it.
 
-**Web app (Netlify).** Link the repository with base directory `web`. `web/build.sh` writes `config.js` from `VENANOW_SUPABASE_URL`, `VENANOW_SUPABASE_KEY` (the publishable key; the script refuses a secret key) and `VENANOW_API_URL`. In Supabase, add the site address under Authentication, URL configuration, so confirmation and reset links come back to it.
+**Web app (Netlify).** Link the repository with base directory `web`. `web/build.sh` writes `config.js` from `VENANOW_SUPABASE_URL`, and `VENANOW_SUPABASE_KEY` (the publishable key; the script refuses a secret key), then runs `web/vendor.sh` to copy pdf.js, Tesseract.js and SheetJS into `web/vendor`, so the reader's workers load from the site's own address. In Supabase, add the site address under Authentication, URL configuration, so confirmation and reset links come back to it.
 
 **Google sign-in.** In Google Cloud, create an OAuth client of type Web application, with the site address as an authorised JavaScript origin and `https://<project>.supabase.co/auth/v1/callback` as the authorised redirect URI. Paste its client ID and secret into Supabase under Authentication, Sign In / Providers, Google, and add the site address with `/**` to the redirect URLs. The app reads the project's public auth settings and only shows "Continue with Google" once the provider is on, so nothing breaks before then. For local work, copy `web/config.example.js` to `web/config.js` and serve the folder with any static server.
 
@@ -166,7 +187,7 @@ This prints SQL to review or paste into the Supabase SQL editor; add `--execute`
 
 ## Security notes
 
-Data loaded before someone signs up is linked to their account only once their email is proven, by the confirmation link or by Google (migration 008). Keep email confirmation switched on: with it off, anyone could sign up with another person's address. The browser only ever holds the publishable key and the person's own sign-in token; every read and write goes through row level security, and recategorising runs as database functions with the caller's rights. The API holds the service key, verifies the Supabase token on every request, filters every query by the caller's own id, and only reads statements. Uploaded files are deleted once read.
+Data loaded before someone signs up is linked to their account only once their email is proven, by the confirmation link or by Google (migration 008). Keep email confirmation switched on: with it off, anyone could sign up with another person's address. The browser only ever holds the publishable key and the person's own sign-in token; every read and write goes through row level security, and recategorising runs as database functions with the caller's rights. Statements are read in the browser and never uploaded. The Edge Function checks the caller's sign-in, reads their holdings with their own rights, and uses the service key only to store shared market prices.
 
 Migration 002 fixes row level security: the original policies compared `auth.uid()` with `user_id`, but `user_id` points at `public.users.id`, so no signed-in user could ever see their own rows. Migration 004 closes a worse gap: two original views ran with the owner's rights and bypassed row level security, so anyone with the public API key could read every user's figures through them. Both views now obey the caller's access and no personal table is readable before sign-in.
 
@@ -180,13 +201,16 @@ config/      envelopes.example.json (personal rules template)
 analytics/   health_score, forecaster, recommender
 pipeline/ocr.py        scanned PDFs and photos: Tesseract, image clean-up, Claude vision fallback
 api/         FastAPI: statement upload and job status, Supabase token checks, database writes
-web/         the web app: plain HTML, CSS and JavaScript, no build step (calc.js and invest.js hold the money logic)
-models/      PostgreSQL schema and migrations (002 envelopes, 003 old policy cleanup, 004 security, 005 settings and recategorise, 006 investments, 007 learning from answers, 008 safe account linking)
+web/         the web app: plain HTML, CSS and JavaScript, no build step (calc.js, invest.js and insights.js hold the money logic)
+web/reader/  the statement reader that runs in the browser: CSV, Excel, PDF, photos, categories, envelopes
+supabase/functions/venanow  Edge Function: market prices and investment screenshots
+models/      PostgreSQL schema and migrations (002 envelopes, 003 old policy cleanup, 004 security, 005 settings and recategorise, 006 investments, 007 learning from answers, 008 safe account linking, 009 save_statement for the browser reader)
 utils/       naira parsing, bank profiles, logging
-tests/       pipeline, OCR and API tests (pytest); tests/web for the app's money logic (node --test)
+tests/       pipeline, OCR and API tests (pytest); tests/web for the app's money logic and the reader's parity with Python (node --test)
+scripts/make_test_pdfs.py, scripts/dump_reference.py  First Bank style test PDFs and the Python output the browser reader is checked against
 sample_data/ synthetic GTBank, OPay and First Bank statements, plus the generator
 ```
 
 ## Stack
 
-Python, pandas, pdfplumber, Tesseract, OpenCV, FastAPI, PostgreSQL on Supabase with row level security, plain JavaScript, Docker, Render, Netlify.
+Plain JavaScript with pdf.js, Tesseract.js and SheetJS in the browser; PostgreSQL on Supabase with row level security and an Edge Function; Netlify. The reference pipeline and loader: Python, pandas, pdfplumber, Tesseract, OpenCV, FastAPI.

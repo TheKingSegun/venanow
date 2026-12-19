@@ -6,5 +6,4 @@
 window.VENANOW_CONFIG = {
   supabaseUrl: "https://your-project.supabase.co",
   supabaseKey: "sb_publishable_...",
-  apiUrl: "https://venanow-api.onrender.com",
 };
